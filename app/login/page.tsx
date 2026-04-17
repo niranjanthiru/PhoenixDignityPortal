@@ -1,5 +1,7 @@
+import Image from "next/image";
 import { redirect } from "next/navigation";
 import { auth, signIn } from "@/auth";
+import logo from "@/assets/phoenix-dignity-logo.jpeg";
 import { ClearAuthToken } from "@/components/clear-auth-token";
 
 const errorMessages: Record<string, string> = {
@@ -25,6 +27,12 @@ export default async function LoginPage({
     <main className="flex min-h-screen items-center justify-center p-6 font-sans">
       <ClearAuthToken />
       <div className="w-full max-w-sm rounded-2xl border border-foreground/10 p-8 shadow-sm">
+        <Image
+          src={logo}
+          alt="Phoenix Dignity Project logo"
+          priority
+          className="mb-6 h-40 w-40 rounded-xl"
+        />
         <h1 className="text-2xl font-semibold tracking-tight">
           Phoenix Dignity Portal
         </h1>
