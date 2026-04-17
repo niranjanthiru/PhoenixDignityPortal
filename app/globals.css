@@ -1,25 +1,34 @@
 @import "tailwindcss";
 
 :root {
+  /* Palette from dignityphoenix.org, which is light-only. */
   --background: #ffffff;
-  --foreground: #171717;
+  --foreground: #212934;
+  --muted: #4a4e57;
+  --surface: #f2f3f5;
+  --primary: #5446cf;
+  --secondary: #049ccb;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-surface: var(--surface);
+  --color-primary: var(--primary);
+  --color-secondary: var(--secondary);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
+}
+
+@layer base {
+  /* Tailwind v4 leaves buttons on the browser's default cursor. */
+  button:not(:disabled) {
+    cursor: pointer;
+  }
 }

@@ -24,26 +24,26 @@ export default async function LoginPage({
     : null;
 
   return (
-    <main className="flex min-h-screen items-center justify-center p-6 font-sans">
+    <main className="flex min-h-screen items-center justify-center bg-surface p-6 font-sans">
       <ClearAuthToken />
-      <div className="w-full max-w-sm rounded-2xl border border-foreground/10 p-8 shadow-sm">
+      <div className="w-full max-w-sm rounded-2xl border border-foreground/10 bg-background p-8 shadow-sm">
         <Image
           src={logo}
           alt="Phoenix Dignity Project logo"
           priority
-          className="mb-6 h-40 w-40 rounded-xl"
+          className="mx-auto mb-6 h-40 w-40 rounded-xl"
         />
-        <h1 className="text-2xl font-semibold tracking-tight">
+        <h1 className="text-center text-2xl font-semibold tracking-tight text-black">
           Phoenix Dignity Portal
         </h1>
-        <p className="mt-2 text-sm text-foreground/70">
+        <p className="mt-2 text-center text-sm text-muted">
           Sign in with your Google account to continue.
         </p>
 
         {errorMessage && (
           <p
             role="alert"
-            className="mt-6 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-400"
+            className="mt-6 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-700"
           >
             {errorMessage}
           </p>
@@ -58,9 +58,11 @@ export default async function LoginPage({
         >
           <button
             type="submit"
-            className="flex w-full items-center justify-center gap-3 rounded-lg border border-foreground/15 px-4 py-2.5 text-sm font-medium transition-colors hover:bg-foreground/5"
+            className="flex w-full cursor-pointer items-center justify-center gap-3 rounded-lg bg-primary px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-primary/90"
           >
-            <GoogleIcon />
+            <span className="rounded bg-white p-0.5">
+              <GoogleIcon />
+            </span>
             Sign in with Google
           </button>
         </form>

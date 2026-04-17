@@ -11,7 +11,7 @@ export default async function Home() {
 
   return (
     <div className="min-h-screen font-sans">
-      <header className="border-b border-foreground/10">
+      <header>
         <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <Image
@@ -20,12 +20,12 @@ export default async function Home() {
               priority
               className="h-16 w-16 rounded-lg"
             />
-            <h1 className="font-semibold tracking-tight">Phoenix Dignity Portal</h1>
+            <h1 className="font-semibold tracking-tight text-black">Phoenix Dignity Portal</h1>
           </div>
           <div className="flex items-center gap-3 text-sm">
-            <span className="hidden text-foreground/70 sm:inline">{session.user.email}</span>
+            <span className="hidden text-muted sm:inline">{session.user.email}</span>
             {session.user.role && (
-              <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs font-medium">
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
                 {session.user.role}
               </span>
             )}
@@ -37,6 +37,7 @@ export default async function Home() {
             />
           </div>
         </div>
+        <div aria-hidden="true" className="h-1 bg-linear-to-r from-primary to-secondary" />
       </header>
       <main>
         <CareRequests />
