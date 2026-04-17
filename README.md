@@ -56,6 +56,44 @@ The home page lists responses from the Care Package Intake Form, read from
 Share that sheet with the service account as a **Viewer** as well. Rows are
 re-read from the sheet at most once a minute.
 
+### 4. Status and delivery database
+
+Each request's status and delivery assignment are stored in
+[Neon](https://neon.tech) Postgres, keyed by the request's id; the form answers
+stay in the sheet. Anyone signed in can change them from the dropdowns on the
+home page or in a request's details.
+
+Both dropdowns' lists are editable from the app (**Edit list** at the bottom of
+either dropdown): rename, recolour, reorder, add and remove items. Renaming keeps
+the requests using an item. In the status list, the starred status is the
+default, shown for requests nobody has set (initially `NEED TO TEXT YET`);
+removing a status puts its requests back on the default. Removing someone from
+the delivery list unassigns their requests.
+
+1. Copy the Neon connection string into `DATABASE_URL`. Vercel's Neon integration
+   sets it on deployments, and `vercel env pull .env.local` fetches it locally.
+2. Run `npm run db:migrate` to create the tables (safe to run repeatedly). The
+   first run also fills both lists with the statuses and names from the sheet,
+   and moves statuses saved by earlier versions over to the editable list.
+
+A request's id is its form timestamp (e.g. `2026-10-22T07:51:50`), so rows can be
+sorted or deleted safely. Don't edit the Timestamp column: that request would lose
+its status. Two requests submitted in the same second get ids told apart by a
+suffix (`2026-10-22T07:51:50~2`) based on their order in the sheet, and a row with
+no usable timestamp falls back to `row-<number>`; those two cases do depend on
+row order.
+
+### 5. Maps (optional)
+
+Select requests with the row checkboxes to get Google Maps route links (up to
+10 stops each, no setup needed) and a **Map image**: one PNG with numbered pins
+and the matching addresses, to download, copy or share.
+
+The map image needs a server-side `GOOGLE_MAPS_API_KEY`: in Google Cloud
+Console enable the **Geocoding API** and **Maps Static API**, create an API key,
+and restrict it to those two APIs. Addresses are geocoded once per server
+process and cached in memory.
+
 ## Calling API routes from the frontend
 
 Client components call `/api/*` routes with `apiFetch` from `lib/api-client.ts`.
@@ -93,5 +131,11 @@ Roles are compared in lowercase.
 | --- | --- |
 | `POST /api/token` | A bearer token for the signed-in user (session cookie required) |
 | `GET /api/me` | The caller's email and role |
-| `GET /api/requests` | Summary of every care package request, newest first |
-| `GET /api/requests/:row` | Every answered question for one request (`row` is its sheet row) |
+| `GET /api/requests` | Summary of every care package request with its status and delivery assignment, newest first |
+| `GET /api/requests/:id` | Status and every answered question for one request (`id` comes from the list) |
+| `PATCH /api/requests/:id` | Sets the status (`{ "statusId": 5 }`) and/or delivery assignment (`{ "assigneeId": 3 }`, or `null` to unassign), returning who changed it and when |
+| `POST /api/route-map` | Map image for `{ "ids": [...] }` (request ids in route order): a Google static map plus each stop's pin position, for the browser to draw numbered pins and the address list on. Needs `GOOGLE_MAPS_API_KEY` |
+| `GET /api/statuses` | The status list, in order; `isDefault` marks the status shown for requests nobody has set |
+| `PUT /api/statuses` | Replaces the status list (`{ "statuses": [{ "id"?, "name", "color", "isDefault" }] }`, exactly one default); requests on removed statuses go back to the default |
+| `GET /api/assignees` | The delivery list, in order |
+| `PUT /api/assignees` | Replaces the delivery list (`{ "assignees": [{ "id"?, "name", "color" }] }`); people left out are removed and their requests unassigned |

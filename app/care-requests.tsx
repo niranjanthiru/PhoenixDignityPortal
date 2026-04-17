@@ -3,6 +3,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api-client";
 import type { CareRequestDetail, CareRequestSummary } from "@/lib/care-requests";
+import { AddressMap, isMappableAddress } from "@/components/address-map";
+import { AssigneeSelect } from "@/components/assignee-select";
+import { FilterMenu, type FilterOption } from "@/components/filter-menu";
+import { OptionListEditor } from "@/components/option-list-editor";
+import { SelectionBar } from "@/components/selection-bar";
+import { StatusSelect } from "@/components/status-select";
+import type { Assignee } from "@/lib/assignee-values";
+import type { OptionDraft } from "@/lib/option-list";
+import type { RequestStatusOption } from "@/lib/request-status-values";
+import { CHIP_COLORS } from "@/lib/chip-colors";
+import {
+  DEFAULT_SORT,
+  NO_FILTERS,
+  SORT_LABELS,
+  activeFilterCount,
+  english,
+  firstPackageValue,
+  firstSortDir,
+  receiveMethods,
+  viewRequests,
+  type Filters,
+  type Sort,
+  type SortKey,
+} from "@/lib/request-view";
 
 const dateFormat = new Intl.DateTimeFormat("en-US", {
   month: "short",
@@ -19,14 +43,6 @@ const dateTimeFormat = new Intl.DateTimeFormat("en-US", {
 function formatDate(value: string | null, withTime = false) {
   if (!value) return "—";
   return (withTime ? dateTimeFormat : dateFormat).format(new Date(value));
-}
-
-/** "Delivery / Entrega, Pickup / Recolección" -> "Delivery, Pickup" */
-function english(value: string) {
-  return value
-    .split(", ")
-    .map((part) => part.split(" / ")[0])
-    .join(", ");
 }
 
 async function getJson<T>(url: string): Promise<T> {
@@ -46,63 +62,298 @@ function loadRequests() {
   return pendingList;
 }
 
-type Selected = { row: number; detail: CareRequestDetail | null; error: boolean };
+// Same in-flight sharing for the two editable lists.
+let pendingAssignees: Promise<{ assignees: Assignee[] }> | null = null;
+let pendingStatuses: Promise<{ statuses: RequestStatusOption[] }> | null = null;
+
+function loadAssignees() {
+  pendingAssignees ??= getJson<{ assignees: Assignee[] }>("/api/assignees").finally(() => {
+    pendingAssignees = null;
+  });
+  return pendingAssignees;
+}
+
+function loadStatuses() {
+  pendingStatuses ??= getJson<{ statuses: RequestStatusOption[] }>("/api/statuses").finally(() => {
+    pendingStatuses = null;
+  });
+  return pendingStatuses;
+}
+
+/** Saves an editable list and returns the saved version, or throws the server's message. */
+async function putList<T>(url: string, key: string, list: OptionDraft[]): Promise<T[]> {
+  const res = await apiFetch(url, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ [key]: list }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(body?.error ?? "Couldn't save the list. Please try again.");
+  return body[key];
+}
+
+type Selected = { id: string; detail: CareRequestDetail | null; error: boolean };
+
+/** The fields a request's PATCH can change. */
+type RequestChange = { statusId: number } | { assigneeId: number | null };
+
+// Everything a save can change, so a failed save can put it all back.
+const SAVED_FIELDS = [
+  "statusId",
+  "statusUpdatedAt",
+  "statusUpdatedBy",
+  "assigneeId",
+  "assignmentUpdatedAt",
+  "assignmentUpdatedBy",
+] as const;
 
 export function CareRequests() {
   const [requests, setRequests] = useState<CareRequestSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
+  // Selected request ids. Kept while filtering, so a selection can be built up
+  // across several searches.
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [selected, setSelected] = useState<Selected | null>(null);
-  // The row whose details should be shown; responses for any other row
+  const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
+  const [saveError, setSaveError] = useState<{ id: string; name: string } | null>(null);
+  const [assignees, setAssignees] = useState<Assignee[] | null>(null);
+  const [statuses, setStatuses] = useState<RequestStatusOption[] | null>(null);
+  const [editingList, setEditingList] = useState<"statuses" | "assignees" | null>(null);
+  // The request whose details should be shown; responses for any other request
   // (from clicking quickly between rows) are ignored.
-  const openRow = useRef<number | null>(null);
+  const openId = useRef<string | null>(null);
 
   useEffect(() => {
     loadRequests()
       .then((data) => setRequests(data.requests))
       .catch(() => setError("Couldn't load care package requests. Please refresh to try again."));
+    loadAssignees()
+      .then((data) => setAssignees(data.assignees))
+      .catch(() => setError("Couldn't load the delivery list. Please refresh to try again."));
+    loadStatuses()
+      .then((data) => setStatuses(data.statuses))
+      .catch(() => setError("Couldn't load the status list. Please refresh to try again."));
   }, []);
 
   // Fetched from the click itself rather than an effect, so each click sends
   // exactly one request.
-  function openRequest(row: number) {
-    openRow.current = row;
-    setSelected({ row, detail: null, error: false });
-    getJson<CareRequestDetail>(`/api/requests/${row}`)
+  function openRequest(id: string) {
+    openId.current = id;
+    setSelected({ id, detail: null, error: false });
+    getJson<CareRequestDetail>(`/api/requests/${encodeURIComponent(id)}`)
       .then((detail) => {
-        if (openRow.current === row) setSelected({ row, detail, error: false });
+        if (openId.current === id) setSelected({ id, detail, error: false });
       })
       .catch(() => {
-        if (openRow.current === row) setSelected({ row, detail: null, error: true });
+        if (openId.current === id) setSelected({ id, detail: null, error: true });
       });
   }
 
+  // Shows a status or assignment change straight away and goes back if saving
+  // fails. A request only has one save in flight, so responses can't arrive out
+  // of order.
+  async function updateRequest(id: string, change: RequestChange) {
+    const previous = requests?.find((r) => r.id === id);
+    if (!previous || savingIds.has(id)) return;
+
+    const apply = (info: Partial<CareRequestSummary>) => {
+      setRequests((list) => list?.map((r) => (r.id === id ? { ...r, ...info } : r)) ?? list);
+      setSelected((s) => (s?.detail?.id === id ? { ...s, detail: { ...s.detail, ...info } } : s));
+    };
+
+    setSaveError(null);
+    setSavingIds((ids) => new Set(ids).add(id));
+    apply(change);
+    try {
+      const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(change),
+      });
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      const saved: Partial<CareRequestSummary> = await res.json();
+      delete saved.id;
+      apply(saved);
+    } catch {
+      apply(Object.fromEntries(SAVED_FIELDS.map((f) => [f, previous[f]])));
+      setSaveError({ id, name: previous.name });
+    } finally {
+      setSavingIds((ids) => {
+        const next = new Set(ids);
+        next.delete(id);
+        return next;
+      });
+    }
+  }
+
+  // Applies a change to every loaded request, including the open one.
+  function updateAll(change: (r: CareRequestSummary) => CareRequestSummary) {
+    setRequests((list) => list?.map(change) ?? list);
+    setSelected((s) => (s?.detail ? { ...s, detail: change(s.detail) as CareRequestDetail } : s));
+  }
+
+  async function saveStatuses(list: OptionDraft[]) {
+    const saved = await putList<RequestStatusOption>("/api/statuses", "statuses", list);
+    setStatuses(saved);
+    // Requests on a removed status went back to the default (the server dropped
+    // their saved status), and requests on the default follow it if it moved.
+    const ids = new Set(saved.map((s) => s.id));
+    const defaultId = saved.find((s) => s.isDefault)?.id ?? null;
+    updateAll((r) =>
+      r.statusUpdatedAt === null || r.statusId === null || !ids.has(r.statusId)
+        ? { ...r, statusId: defaultId, statusUpdatedAt: null, statusUpdatedBy: null }
+        : r,
+    );
+  }
+
+  async function saveAssignees(list: OptionDraft[]) {
+    const saved = await putList<Assignee>("/api/assignees", "assignees", list);
+    setAssignees(saved);
+    // Removed people's requests were unassigned by the server.
+    const ids = new Set(saved.map((a) => a.id));
+    const unassign = (r: CareRequestSummary) =>
+      r.assigneeId !== null && !ids.has(r.assigneeId)
+        ? { ...r, assigneeId: null, assignmentUpdatedAt: null, assignmentUpdatedBy: null }
+        : r;
+    updateAll(unassign);
+  }
+
+  // How many requests use each status / person, for the editors' warnings.
+  // Requests on the default status are left out: removing it doesn't change them.
+  const { statusCounts, assignedCounts } = useMemo(() => {
+    const statusCounts = new Map<number, number>();
+    const assignedCounts = new Map<number, number>();
+    for (const r of requests ?? []) {
+      if (r.statusId !== null && r.statusUpdatedAt !== null) {
+        statusCounts.set(r.statusId, (statusCounts.get(r.statusId) ?? 0) + 1);
+      }
+      if (r.assigneeId !== null) assignedCounts.set(r.assigneeId, (assignedCounts.get(r.assigneeId) ?? 0) + 1);
+    }
+    return { statusCounts, assignedCounts };
+  }, [requests]);
+
   const closeRequest = useCallback(() => {
-    openRow.current = null;
+    openId.current = null;
     setSelected(null);
   }, []);
 
-  const filtered = useMemo(() => {
-    if (!requests) return [];
-    const q = query.trim().toLowerCase();
-    if (!q) return requests;
-    return requests.filter((r) =>
-      [r.name, r.phone, r.language, r.delivery, r.housing]
-        .some((field) => field.toLowerCase().includes(q)),
+  const filtered = useMemo(
+    () => viewRequests(requests ?? [], { query, filters, sort, statuses, assignees }),
+    [requests, query, filters, sort, statuses, assignees],
+  );
+
+  // Filter menu options, with how many requests have each value.
+  const filterOptions = useMemo(() => {
+    const count = (key: (r: CareRequestSummary) => string[]) => {
+      const counts = new Map<string, number>();
+      for (const r of requests ?? []) {
+        for (const v of key(r)) counts.set(v, (counts.get(v) ?? 0) + 1);
+      }
+      return counts;
+    };
+    const statusCount = count((r) => [String(r.statusId)]);
+    const assigneeCount = count((r) => [r.assigneeId === null ? "" : String(r.assigneeId)]);
+    const methodCount = count(receiveMethods);
+    const firstCount = count((r) => [firstPackageValue(r)]);
+    const plain = (value: string, label: string, n: number): FilterOption => ({
+      value,
+      label,
+      count: n,
+      className: "bg-foreground/5 text-foreground",
+    });
+
+    return {
+      status: (statuses ?? []).map((s) => ({
+        value: String(s.id),
+        label: s.name,
+        style: CHIP_COLORS[s.color],
+        count: statusCount.get(String(s.id)) ?? 0,
+      })),
+      assignee: [
+        {
+          value: "",
+          label: "Unassigned",
+          className: "border border-dashed border-foreground/25 text-muted",
+          count: assigneeCount.get("") ?? 0,
+        },
+        ...(assignees ?? []).map((a) => ({
+          value: String(a.id),
+          label: a.name,
+          style: CHIP_COLORS[a.color],
+          count: assigneeCount.get(String(a.id)) ?? 0,
+        })),
+      ],
+      // Free-text answers ("Pickup at …") appear once; only offer real choices.
+      receiveBy: [...methodCount]
+        .filter(([, n]) => n > 1)
+        .sort((a, b) => b[1] - a[1])
+        .map(([m, n]) => plain(m, m, n)),
+      firstPackage: ["Yes", "No", ""]
+        .filter((v) => firstCount.has(v))
+        .map((v) => plain(v, v || "Not answered", firstCount.get(v)!)),
+    };
+  }, [requests, statuses, assignees]);
+
+  const setFilter = (key: keyof Filters) => (values: string[]) =>
+    setFilters((f) => ({ ...f, [key]: values }));
+
+  function sortBy(key: SortKey) {
+    setSort((s) =>
+      s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: firstSortDir(key) },
     );
-  }, [requests, query]);
+  }
+
+  const narrowed = query.trim() !== "" || activeFilterCount(filters) > 0;
+
+  // Selected requests in table order (all of them, including filtered-out ones).
+  const selectedRequests = useMemo(() => {
+    if (selectedIds.size === 0) return [];
+    const shown = filtered.filter((r) => selectedIds.has(r.id));
+    const hidden = (requests ?? []).filter(
+      (r) => selectedIds.has(r.id) && !shown.includes(r),
+    );
+    return [...shown, ...hidden];
+  }, [selectedIds, filtered, requests]);
+  const shownSelected = filtered.filter((r) => selectedIds.has(r.id)).length;
+
+  function toggleSelected(id: string) {
+    setSelectedIds((ids) => {
+      const next = new Set(ids);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  // The header checkbox selects (or clears) the rows currently shown.
+  function toggleAllShown() {
+    setSelectedIds((ids) => {
+      const next = new Set(ids);
+      const allShown = filtered.every((r) => ids.has(r.id));
+      for (const r of filtered) {
+        if (allShown) next.delete(r.id);
+        else next.add(r.id);
+      }
+      return next;
+    });
+  }
 
   return (
-    <section className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight text-black">Care package requests</h2>
-          <p className="mt-1 text-sm text-muted">
-            {requests
-              ? `${filtered.length === requests.length ? requests.length : `${filtered.length} of ${requests.length}`} requests · newest first`
-              : "Loading…"}
-          </p>
-        </div>
+    // Extra bottom padding while the selection bar floats over the last rows.
+    <section className={`mx-auto w-full max-w-7xl px-4 pt-8 sm:px-6 ${selectedIds.size > 0 ? "pb-28" : "pb-8"}`}>
+      <div>
+        <h2 className="text-2xl font-semibold tracking-tight text-black">Care package requests</h2>
+        <p className="mt-1 text-sm text-muted" aria-live="polite">
+          {requests
+            ? `${narrowed ? `${filtered.length} of ${requests.length}` : requests.length} requests · sorted by ${SORT_LABELS[sort.key].toLowerCase()}, ${sortDirectionLabel(sort)}`
+            : "Loading…"}
+        </p>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-2">
         <input
           type="search"
           value={query}
@@ -111,6 +362,42 @@ export function CareRequests() {
           aria-label="Search requests"
           className="w-full rounded-lg border border-foreground/15 bg-transparent px-3 py-2 text-sm outline-none focus:border-primary sm:w-72"
         />
+        <FilterMenu label="Status" options={filterOptions.status} selected={filters.status} onChange={setFilter("status")} />
+        <FilterMenu label="Delivery" options={filterOptions.assignee} selected={filters.assignee} onChange={setFilter("assignee")} />
+        <FilterMenu label="Receive by" options={filterOptions.receiveBy} selected={filters.receiveBy} onChange={setFilter("receiveBy")} />
+        <FilterMenu label="First package" options={filterOptions.firstPackage} selected={filters.firstPackage} onChange={setFilter("firstPackage")} />
+        {/* Column headers sort on wider screens; phones hide most columns. */}
+        <label className="flex items-center gap-2 text-sm sm:hidden">
+          <span className="text-muted">Sort</span>
+          <select
+            value={`${sort.key}:${sort.dir}`}
+            onChange={(e) => {
+              const [key, dir] = e.target.value.split(":") as [SortKey, Sort["dir"]];
+              setSort({ key, dir });
+            }}
+            className="rounded-lg border border-foreground/15 bg-background px-2 py-2 text-sm"
+          >
+            {(Object.keys(SORT_LABELS) as SortKey[]).flatMap((key) =>
+              (["asc", "desc"] as const).map((dir) => (
+                <option key={`${key}:${dir}`} value={`${key}:${dir}`}>
+                  {SORT_LABELS[key]}, {sortDirectionLabel({ key, dir })}
+                </option>
+              )),
+            )}
+          </select>
+        </label>
+        {narrowed && (
+          <button
+            type="button"
+            onClick={() => {
+              setFilters(NO_FILTERS);
+              setQuery("");
+            }}
+            className="cursor-pointer rounded-lg px-2 py-2 text-sm font-medium text-primary hover:bg-primary/5"
+          >
+            Clear all
+          </button>
+        )}
       </div>
 
       {error && (
@@ -119,56 +406,107 @@ export function CareRequests() {
         </p>
       )}
 
+      {saveError && (
+        <SaveErrorMessage name={saveError.name} className="mt-6 rounded-lg bg-red-500/10 px-4 py-3" />
+      )}
+
       {!error && (
-        <div className="mt-6 overflow-hidden rounded-xl border border-foreground/10">
+        <div className="mt-6 overflow-x-auto rounded-xl border border-foreground/10">
           <table className="w-full text-left text-sm">
             <thead className="bg-surface text-xs uppercase tracking-wide text-muted">
+              {/* Status comes right after the name so it's never pushed off-screen;
+                  the other columns appear as the screen gets wider. */}
               <tr>
-                <th className="px-4 py-3 font-medium">Submitted</th>
-                <th className="px-4 py-3 font-medium">Name</th>
-                <th className="hidden px-4 py-3 font-medium md:table-cell">Phone</th>
-                <th className="hidden px-4 py-3 font-medium sm:table-cell">Household</th>
-                <th className="px-4 py-3 font-medium">Receive by</th>
-                <th className="hidden px-4 py-3 font-medium lg:table-cell">Housing</th>
-                <th className="hidden px-4 py-3 font-medium lg:table-cell">First?</th>
+                <th className="w-10 py-3 pr-1 pl-4">
+                  <Checkbox
+                    label={shownSelected === filtered.length ? "Clear selection of shown requests" : "Select all shown requests"}
+                    checked={filtered.length > 0 && shownSelected === filtered.length}
+                    indeterminate={shownSelected > 0 && shownSelected < filtered.length}
+                    disabled={filtered.length === 0}
+                    onChange={toggleAllShown}
+                  />
+                </th>
+                <SortHeader sortKey="submitted" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
+                <SortHeader sortKey="name" sort={sort} onSort={sortBy} />
+                <SortHeader sortKey="status" sort={sort} onSort={sortBy} />
+                <SortHeader sortKey="assignee" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
+                <SortHeader sortKey="receiveBy" sort={sort} onSort={sortBy} className="hidden md:table-cell" />
+                <SortHeader sortKey="household" sort={sort} onSort={sortBy} className="hidden lg:table-cell" />
+                <th className="hidden px-3 py-3 font-medium lg:table-cell">Phone</th>
+                <th className="hidden px-3 py-3 font-medium xl:table-cell">Housing</th>
+                <th className="hidden px-3 py-3 font-medium xl:table-cell">First?</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-foreground/10">
               {!requests &&
                 Array.from({ length: 6 }, (_, i) => (
                   <tr key={i}>
-                    <td colSpan={7} className="px-4 py-3">
+                    <td colSpan={10} className="px-4 py-3">
                       <div className="h-4 animate-pulse rounded bg-foreground/10" />
                     </td>
                   </tr>
                 ))}
               {requests && filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-muted">
-                    No requests match “{query}”.
+                  <td colSpan={10} className="px-4 py-10 text-center text-muted">
+                    No requests match {query.trim() ? `“${query.trim()}”` : "these filters"}
+                    {query.trim() && activeFilterCount(filters) > 0 ? " with these filters" : ""}.
                   </td>
                 </tr>
               )}
               {filtered.map((r) => (
                 <tr
-                  key={r.row}
+                  key={r.id}
                   tabIndex={0}
-                  onClick={() => openRequest(r.row)}
+                  onClick={() => openRequest(r.id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      openRequest(r.row);
+                      openRequest(r.id);
                     }
                   }}
-                  className="cursor-pointer outline-none hover:bg-primary/5 focus-visible:bg-primary/10"
+                  aria-selected={selectedIds.has(r.id)}
+                  className={`cursor-pointer outline-none hover:bg-primary/5 focus-visible:bg-primary/10 ${selectedIds.has(r.id) ? "bg-primary/[0.07]" : ""}`}
                 >
-                  <td className="whitespace-nowrap px-4 py-3 text-muted">{formatDate(r.submittedAt)}</td>
-                  <td className="px-4 py-3 font-medium">{r.name || "—"}</td>
-                  <td className="hidden whitespace-nowrap px-4 py-3 md:table-cell">{r.phone || "—"}</td>
-                  <td className="hidden px-4 py-3 sm:table-cell">{r.householdSize || "—"}</td>
-                  <td className="px-4 py-3">{english(r.delivery) || "—"}</td>
-                  <td className="hidden px-4 py-3 lg:table-cell">{english(r.housing) || "—"}</td>
-                  <td className="hidden px-4 py-3 lg:table-cell">{english(r.firstPackage) || "—"}</td>
+                  <td className="w-10 py-3 pr-1 pl-4">
+                    <Checkbox
+                      label={`Select ${r.name || "this request"}`}
+                      checked={selectedIds.has(r.id)}
+                      onChange={() => toggleSelected(r.id)}
+                    />
+                  </td>
+                  <td className="hidden whitespace-nowrap px-3 py-3 text-muted sm:table-cell">{formatDate(r.submittedAt)}</td>
+                  <td className="px-3 py-3">
+                    <span className="font-medium">{r.name || "—"}</span>
+                    {/* The Submitted column is hidden on phones. */}
+                    <span className="block text-xs text-muted sm:hidden">{formatDate(r.submittedAt)}</span>
+                  </td>
+                  <td className="px-3 py-3">
+                    <StatusSelect
+                      value={r.statusId}
+                      statuses={statuses}
+                      saving={savingIds.has(r.id)}
+                      onChange={(statusId) => updateRequest(r.id, { statusId })}
+                      onEditList={() => setEditingList("statuses")}
+                      label={`Status for ${r.name || "this request"}`}
+                      className="w-full sm:w-auto"
+                    />
+                  </td>
+                  <td className="hidden px-3 py-3 sm:table-cell">
+                    <AssigneeSelect
+                      value={r.assigneeId}
+                      assignees={assignees}
+                      saving={savingIds.has(r.id)}
+                      onChange={(assigneeId) => updateRequest(r.id, { assigneeId })}
+                      onEditList={() => setEditingList("assignees")}
+                      label={`Delivery assigned to, for ${r.name || "this request"}`}
+                    />
+                  </td>
+                  <td className="hidden px-3 py-3 md:table-cell">{english(r.delivery) || "—"}</td>
+                  <td className="hidden px-3 py-3 lg:table-cell">{r.householdSize || "—"}</td>
+                  <td className="hidden px-3 py-3 lg:table-cell">{r.phone || "—"}</td>
+                  <td className="hidden px-3 py-3 xl:table-cell">{english(r.housing) || "—"}</td>
+                  <td className="hidden px-3 py-3 xl:table-cell">{english(r.firstPackage) || "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -177,9 +515,131 @@ export function CareRequests() {
       )}
 
       {selected && (
-        <RequestPanel detail={selected.detail} error={selected.error} onClose={closeRequest} />
+        <RequestPanel
+          detail={selected.detail}
+          error={selected.error}
+          onClose={closeRequest}
+          statuses={statuses}
+          assignees={assignees}
+          saving={savingIds.has(selected.id)}
+          saveFailed={saveError?.id === selected.id}
+          onChange={(change) => updateRequest(selected.id, change)}
+          onEditList={setEditingList}
+        />
+      )}
+
+      {editingList === "statuses" && statuses && (
+        <OptionListEditor
+          title="Status list"
+          description="The options for a request's status. Renaming a status keeps the requests on it."
+          options={statuses}
+          usageCounts={statusCounts}
+          withDefault
+          removalEffect="will put those requests back on the default status"
+          onSave={saveStatuses}
+          onClose={() => setEditingList(null)}
+        />
+      )}
+
+      {editingList === "assignees" && assignees && (
+        <OptionListEditor
+          title="Delivery list"
+          description="The options for “Delivery assigned to”. Renaming someone keeps their assignments."
+          options={assignees}
+          usageCounts={assignedCounts}
+          removalEffect="will leave those requests unassigned"
+          onSave={saveAssignees}
+          onClose={() => setEditingList(null)}
+        />
+      )}
+
+      {selectedRequests.length > 0 && (
+        <SelectionBar selected={selectedRequests} onClear={() => setSelectedIds(new Set())} />
       )}
     </section>
+  );
+}
+
+/** A row checkbox; clicks and keys don't reach the row, which opens the request. */
+function Checkbox({
+  label,
+  checked,
+  indeterminate = false,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  indeterminate?: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      checked={checked}
+      disabled={disabled}
+      ref={(el) => {
+        if (el) el.indeterminate = indeterminate;
+      }}
+      onChange={onChange}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      className="h-4 w-4 cursor-pointer accent-[var(--primary)] disabled:cursor-default"
+    />
+  );
+}
+
+function sortDirectionLabel({ key, dir }: Sort) {
+  if (key === "submitted") return dir === "desc" ? "newest first" : "oldest first";
+  if (key === "household") return dir === "asc" ? "smallest first" : "largest first";
+  if (key === "status" || key === "assignee") return dir === "asc" ? "list order" : "reverse list order";
+  return dir === "asc" ? "A–Z" : "Z–A";
+}
+
+function SortHeader({
+  sortKey,
+  sort,
+  onSort,
+  className,
+}: {
+  sortKey: SortKey;
+  sort: Sort;
+  onSort: (key: SortKey) => void;
+  className?: string;
+}) {
+  const active = sort.key === sortKey;
+  return (
+    <th
+      aria-sort={active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}
+      className={`px-3 py-2 font-medium ${className ?? ""}`}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        title={`Sort by ${SORT_LABELS[sortKey].toLowerCase()}`}
+        className={`-mx-1.5 flex cursor-pointer items-center gap-1 rounded px-1.5 py-1 uppercase tracking-wide outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary ${active ? "text-foreground" : ""}`}
+      >
+        {SORT_LABELS[sortKey]}
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 20 20"
+          fill="currentColor"
+          className={`h-3.5 w-3.5 transition-transform ${active ? "" : "opacity-0"} ${active && sort.dir === "desc" ? "rotate-180" : ""}`}
+        >
+          <path fillRule="evenodd" d="M10 17a.75.75 0 0 1-.75-.75V5.6L5.3 9.7a.75.75 0 1 1-1.1-1.02l5.25-5.5a.75.75 0 0 1 1.1 0l5.25 5.5a.75.75 0 1 1-1.1 1.02l-3.95-4.1v10.65A.75.75 0 0 1 10 17Z" clipRule="evenodd" />
+        </svg>
+      </button>
+    </th>
+  );
+}
+
+function SaveErrorMessage({ name, className }: { name: string; className?: string }) {
+  return (
+    <p role="alert" className={`text-sm text-red-700 ${className ?? ""}`}>
+      Couldn&apos;t save the change{name ? ` for ${name}` : ""}, so it hasn&apos;t changed. Please try again.
+    </p>
   );
 }
 
@@ -187,10 +647,22 @@ function RequestPanel({
   detail,
   error,
   onClose,
+  statuses,
+  assignees,
+  saving,
+  saveFailed,
+  onChange,
+  onEditList,
 }: {
   detail: CareRequestDetail | null;
   error: boolean;
   onClose: () => void;
+  statuses: RequestStatusOption[] | null;
+  assignees: Assignee[] | null;
+  saving: boolean;
+  saveFailed: boolean;
+  onChange: (change: RequestChange) => void;
+  onEditList: (list: "statuses" | "assignees") => void;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -228,6 +700,46 @@ function RequestPanel({
           </button>
         </header>
 
+        {detail && (
+          <div className="grid gap-4 border-b border-foreground/10 px-6 py-4 sm:grid-cols-2">
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-muted">Status</p>
+              <StatusSelect
+                value={detail.statusId}
+                statuses={statuses}
+                saving={saving}
+                onChange={(statusId) => onChange({ statusId })}
+                onEditList={() => onEditList("statuses")}
+                label="Status"
+                className="w-full"
+              />
+              {detail.statusUpdatedAt && (
+                <p className="mt-2 text-xs text-muted">
+                  Updated {formatDate(detail.statusUpdatedAt, true)} by {detail.statusUpdatedBy}
+                </p>
+              )}
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-muted">Delivery assigned to</p>
+              <AssigneeSelect
+                value={detail.assigneeId}
+                assignees={assignees}
+                saving={saving}
+                onChange={(assigneeId) => onChange({ assigneeId })}
+                onEditList={() => onEditList("assignees")}
+                label="Delivery assigned to"
+                className="w-full"
+              />
+              {detail.assignmentUpdatedAt && (
+                <p className="mt-2 text-xs text-muted">
+                  Updated {formatDate(detail.assignmentUpdatedAt, true)} by {detail.assignmentUpdatedBy}
+                </p>
+              )}
+            </div>
+            {saveFailed && <SaveErrorMessage name={detail.name} className="sm:col-span-2" />}
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto px-6 py-4">
           {error && (
             <p role="alert" className="text-sm text-red-700">
@@ -240,6 +752,15 @@ function RequestPanel({
                 <div key={i} className="h-10 animate-pulse rounded bg-foreground/10" />
               ))}
             </div>
+          )}
+          {detail && isMappableAddress(detail.address) && (
+            <section aria-labelledby="address-heading" className="mb-2 border-b border-foreground/10 pb-4">
+              <h4 id="address-heading" className="text-xs font-medium text-muted">
+                Delivery address
+              </h4>
+              <p className="mt-1 mb-3 whitespace-pre-wrap break-words text-sm">{detail.address}</p>
+              <AddressMap address={detail.address} />
+            </section>
           )}
           {detail && (
             <dl className="divide-y divide-foreground/10">

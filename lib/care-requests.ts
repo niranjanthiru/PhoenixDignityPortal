@@ -1,12 +1,17 @@
 import "server-only";
+import { getAssignment, getAssignments } from "@/lib/assignees";
+import { UNASSIGNED, type RequestAssignmentInfo } from "@/lib/assignee-values";
+import { getRequestStatus, getRequestStatuses, listStatuses } from "@/lib/request-status";
+import { defaultStatusInfo, type RequestStatusInfo } from "@/lib/request-status-values";
 import { getSheetValues, requireEnv } from "@/lib/sheets";
 
 // Responses from the Care Package Intake Form. The first row holds the form
-// questions; each later row is one request. A request's id is its sheet row
-// number, which stays stable because the form only appends rows.
+// questions; each later row is one request. A request's id is its form
+// timestamp, so it survives rows being sorted or deleted.
 const CACHE_TTL_MS = 60_000;
 
-export type CareRequestSummary = {
+export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & {
+  id: string;
   row: number;
   submittedAt: string | null;
   name: string;
@@ -16,6 +21,8 @@ export type CareRequestSummary = {
   householdSize: string;
   housing: string;
   firstPackage: string;
+  /** The delivery address as typed in the form (free text, may be empty). */
+  address: string;
 };
 
 export type CareRequestDetail = CareRequestSummary & {
@@ -33,9 +40,10 @@ const SUMMARY_COLUMNS = {
   householdSize: "Total household size",
   housing: "What is your current housing situation",
   firstPackage: "Is this your first care package",
+  address: "If you need the package delivered what is your FULL address",
 } as const;
 
-type Sheet = { questions: string[]; fullQuestions: string[]; rows: string[][] };
+type Sheet = { questions: string[]; fullQuestions: string[]; rows: string[][]; ids: string[] };
 
 let cache: { sheet: Sheet; fetchedAt: number } | null = null;
 
@@ -58,6 +66,22 @@ function parseTimestamp(value: string | undefined): string | null {
   return `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${minute}:${second}`;
 }
 
+/**
+ * Timestamps only have one-second precision, so a repeat gets a "~2" suffix to
+ * keep every request reachable. Rows without a usable timestamp fall back to
+ * their row number, which isn't stable if the sheet is reordered.
+ */
+function requestIds(questions: string[], rows: string[][]): string[] {
+  const column = questions.findIndex((q) => q.startsWith(SUMMARY_COLUMNS.submittedAt));
+  const seen = new Map<string, number>();
+  return rows.map((cells, i) => {
+    const base = parseTimestamp(cells[column]) ?? `row-${i + 2}`;
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return count === 1 ? base : `${base}~${count}`;
+  });
+}
+
 async function getSheet(): Promise<Sheet> {
   if (cache && Date.now() - cache.fetchedAt < CACHE_TTL_MS) return cache.sheet;
 
@@ -65,21 +89,32 @@ async function getSheet(): Promise<Sheet> {
     requireEnv("REQUESTS_SHEET_ID"),
     process.env.REQUESTS_SHEET_RANGE ?? "'All responses'",
   );
+  const questions = header.map(shortQuestion);
   const sheet = {
-    questions: header.map(shortQuestion),
+    questions,
     fullQuestions: header.map((h) => h.trim()),
     rows,
+    ids: requestIds(questions, rows),
   };
   cache = { sheet, fetchedAt: Date.now() };
   return sheet;
 }
 
-function summarize(sheet: Sheet, cells: string[], row: number): CareRequestSummary {
+function summarize(
+  sheet: Sheet,
+  cells: string[],
+  row: number,
+  statusInfo: RequestStatusInfo,
+  assignmentInfo: RequestAssignmentInfo,
+): CareRequestSummary {
   const get = (prefix: string) => {
     const i = sheet.questions.findIndex((q) => q.startsWith(prefix));
     return i === -1 ? "" : (cells[i] ?? "").trim();
   };
   return {
+    ...statusInfo,
+    ...assignmentInfo,
+    id: sheet.ids[row - 2],
     row,
     submittedAt: parseTimestamp(get(SUMMARY_COLUMNS.submittedAt)),
     name: get(SUMMARY_COLUMNS.name),
@@ -89,6 +124,7 @@ function summarize(sheet: Sheet, cells: string[], row: number): CareRequestSumma
     householdSize: get(SUMMARY_COLUMNS.householdSize),
     housing: get(SUMMARY_COLUMNS.housing),
     firstPackage: get(SUMMARY_COLUMNS.firstPackage),
+    address: get(SUMMARY_COLUMNS.address),
   };
 }
 
@@ -96,18 +132,39 @@ const isBlank = (cells: string[]) => cells.every((c) => !c?.trim());
 
 /** All requests, newest first. */
 export async function listCareRequests(): Promise<CareRequestSummary[]> {
-  const sheet = await getSheet();
+  const [sheet, statusList, statuses, assignments] = await Promise.all([
+    getSheet(),
+    listStatuses(),
+    getRequestStatuses(),
+    getAssignments(),
+  ]);
+  const defaultStatus = defaultStatusInfo(statusList);
   return sheet.rows
-    .map((cells, i) => ({ cells, row: i + 2 }))
+    .map((cells, i) => ({ cells, row: i + 2, id: sheet.ids[i] }))
     .filter(({ cells }) => !isBlank(cells))
-    .map(({ cells, row }) => summarize(sheet, cells, row))
+    .map(({ cells, row, id }) =>
+      summarize(
+        sheet,
+        cells,
+        row,
+        statuses.get(id) ?? defaultStatus,
+        assignments.get(id) ?? UNASSIGNED,
+      ),
+    )
     .sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
 }
 
-/** One request with every answered question, or null if the row is empty. */
-export async function getCareRequest(row: number): Promise<CareRequestDetail | null> {
-  const sheet = await getSheet();
-  const cells = sheet.rows[row - 2];
+/** One request with every answered question, or null if there's no such request. */
+export async function getCareRequest(id: string): Promise<CareRequestDetail | null> {
+  const [sheet, statusList, savedStatus, assignmentInfo] = await Promise.all([
+    getSheet(),
+    listStatuses(),
+    getRequestStatus(id),
+    getAssignment(id),
+  ]);
+  const statusInfo = savedStatus ?? defaultStatusInfo(statusList);
+  const index = sheet.ids.indexOf(id);
+  const cells = sheet.rows[index];
   if (!cells || isBlank(cells)) return null;
 
   const answers = cells.flatMap((value, i) => {
@@ -119,5 +176,5 @@ export async function getCareRequest(row: number): Promise<CareRequestDetail | n
       answer,
     }];
   });
-  return { ...summarize(sheet, cells, row), answers };
+  return { ...summarize(sheet, cells, index + 2, statusInfo, assignmentInfo), answers };
 }

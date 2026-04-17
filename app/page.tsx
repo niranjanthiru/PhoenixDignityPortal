@@ -12,7 +12,7 @@ export default async function Home() {
   return (
     <div className="min-h-screen font-sans">
       <header>
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-3">
             <Image
               src={logo}
