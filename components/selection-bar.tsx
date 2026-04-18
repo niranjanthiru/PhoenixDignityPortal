@@ -1,13 +1,10 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { createPortal } from "react-dom";
-import { PrintRequests } from "@/components/print-requests";
 import { RouteMapDialog } from "@/components/route-map-dialog";
 import { apiFetch } from "@/lib/api-client";
-import type { Assignee } from "@/lib/assignee-values";
 import type { CareRequestDetail, CareRequestSummary } from "@/lib/care-requests";
-import type { RequestStatusOption } from "@/lib/request-status-values";
 import { MAX_STOPS_PER_ROUTE, isMappableAddress, mapsRoutes } from "@/lib/maps";
 
 const EXTERNAL = (
@@ -24,32 +21,26 @@ const EXTERNAL = (
  */
 export function SelectionBar({
   selected,
-  statuses,
-  assignees,
-  onPrinted,
+  onPrint,
   onClear,
 }: {
   /** The selected requests, in table order. */
   selected: CareRequestSummary[];
-  statuses: RequestStatusOption[] | null;
-  assignees: Assignee[] | null;
-  /** Called with the ids being printed, to mark them as printed. */
-  onPrinted: (ids: string[]) => void;
+  /** Prints these requests (and marks them as printed). */
+  onPrint: (requests: CareRequestDetail[]) => void;
   onClear: () => void;
 }) {
   const mappable = selected.filter((r) => isMappableAddress(r.address));
   const skipped = selected.length - mappable.length;
   const routes = mapsRoutes(mappable.map((r) => r.address));
   const [showingMap, setShowingMap] = useState(false);
-  const [printing, setPrinting] = useState<"loading" | CareRequestDetail[] | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [printError, setPrintError] = useState<string | null>(null);
-  // Stable, so the print view doesn't reopen the print dialog on re-renders.
-  const donePrinting = useCallback(() => setPrinting(null), []);
 
-  // Fetches every selected request's answers, then shows the print view.
+  // Fetches every selected request's answers, then prints them.
   async function print() {
     setPrintError(null);
-    setPrinting("loading");
+    setPreparing(true);
     try {
       const res = await apiFetch("/api/requests/details", {
         method: "POST",
@@ -58,14 +49,11 @@ export function SelectionBar({
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error ?? "Couldn't load the requests to print.");
-      const requests: CareRequestDetail[] = body.requests;
-      setPrinting(requests);
-      // Browsers don't say whether the print dialog was printed or cancelled,
-      // so requests are marked when it opens (and can be unmarked by hand).
-      onPrinted(requests.map((r) => r.id));
+      onPrint(body.requests as CareRequestDetail[]);
     } catch (e) {
-      setPrinting(null);
       setPrintError(e instanceof Error ? e.message : "Couldn't load the requests to print.");
+    } finally {
+      setPreparing(false);
     }
   }
 
@@ -135,13 +123,13 @@ export function SelectionBar({
       <button
         type="button"
         onClick={print}
-        disabled={printing !== null}
+        disabled={preparing}
         className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-background px-3 py-1.5 font-medium text-foreground hover:opacity-90 disabled:cursor-wait disabled:opacity-70"
       >
         <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
           <path fillRule="evenodd" d="M5 2.75C5 1.78 5.78 1 6.75 1h6.5c.97 0 1.75.78 1.75 1.75v3.55l.3.04c1.54.2 2.7 1.51 2.7 3.06v4.85c0 .97-.78 1.75-1.75 1.75H15v1.25c0 .97-.78 1.75-1.75 1.75h-6.5C5.78 19 5 18.22 5 17.25V16H3.75C2.78 16 2 15.22 2 14.25V9.4c0-1.55 1.16-2.86 2.7-3.06l.3-.04V2.75ZM13.5 6.13V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25v3.38a41.3 41.3 0 0 1 7 0Zm-7 6.12v5c0 .14.11.25.25.25h6.5c.14 0 .25-.11.25-.25v-5a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25Z" clipRule="evenodd" />
         </svg>
-        {printing === "loading" ? "Preparing…" : "Print"}
+        {preparing ? "Preparing…" : "Print"}
       </button>
 
       {printError && (
@@ -157,15 +145,6 @@ export function SelectionBar({
       >
         Clear selection
       </button>
-
-      {Array.isArray(printing) && (
-        <PrintRequests
-          requests={printing}
-          statuses={statuses}
-          assignees={assignees}
-          onDone={donePrinting}
-        />
-      )}
 
       {/* Portalled so it doesn't inherit this bar's inverted text colours. */}
       {showingMap &&

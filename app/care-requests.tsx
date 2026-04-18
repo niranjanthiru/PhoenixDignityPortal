@@ -7,6 +7,7 @@ import { AddressMap, isMappableAddress } from "@/components/address-map";
 import { AssigneeSelect } from "@/components/assignee-select";
 import { FilterMenu, type FilterOption } from "@/components/filter-menu";
 import { OptionListEditor } from "@/components/option-list-editor";
+import { PrintRequests } from "@/components/print-requests";
 import { PrintedSelect } from "@/components/printed-select";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusSelect } from "@/components/status-select";
@@ -124,6 +125,10 @@ export function CareRequests() {
   const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
   const [saveError, setSaveError] = useState<{ id: string; name: string } | null>(null);
   const [printMarkError, setPrintMarkError] = useState(false);
+  // The requests being printed, from the selection bar or a request's details.
+  const [printJob, setPrintJob] = useState<CareRequestDetail[] | null>(null);
+  // Stable, so the print view doesn't reopen the print dialog on re-renders.
+  const donePrinting = useCallback(() => setPrintJob(null), []);
   const [assignees, setAssignees] = useState<Assignee[] | null>(null);
   const [statuses, setStatuses] = useState<RequestStatusOption[] | null>(null);
   const [editingList, setEditingList] = useState<"statuses" | "assignees" | null>(null);
@@ -217,6 +222,14 @@ export function CareRequests() {
         ? { ...r, statusId: defaultId, statusUpdatedAt: null, statusUpdatedBy: null }
         : r,
     );
+  }
+
+  // Browsers don't say whether the print dialog was printed or cancelled, so
+  // requests are marked as printed when it opens (and can be unmarked by hand).
+  function printRequests(list: CareRequestDetail[]) {
+    if (list.length === 0) return;
+    setPrintJob(list);
+    markPrinted(list.map((r) => r.id));
   }
 
   // Marks printed requests (shown straight away, put back if saving fails).
@@ -599,6 +612,16 @@ export function CareRequests() {
           saveFailed={saveError?.id === selected.id}
           onChange={(change) => updateRequest(selected.id, change)}
           onEditList={setEditingList}
+          onPrint={(request) => printRequests([request])}
+        />
+      )}
+
+      {printJob && (
+        <PrintRequests
+          requests={printJob}
+          statuses={statuses}
+          assignees={assignees}
+          onDone={donePrinting}
         />
       )}
 
@@ -630,9 +653,7 @@ export function CareRequests() {
       {selectedRequests.length > 0 && (
         <SelectionBar
           selected={selectedRequests}
-          statuses={statuses}
-          assignees={assignees}
-          onPrinted={markPrinted}
+          onPrint={printRequests}
           onClear={() => setSelectedIds(new Set())}
         />
       )}
@@ -733,6 +754,7 @@ function RequestPanel({
   saveFailed,
   onChange,
   onEditList,
+  onPrint,
 }: {
   detail: CareRequestDetail | null;
   error: boolean;
@@ -743,6 +765,7 @@ function RequestPanel({
   saveFailed: boolean;
   onChange: (change: RequestChange) => void;
   onEditList: (list: "statuses" | "assignees") => void;
+  onPrint: (request: CareRequestDetail) => void;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -770,14 +793,27 @@ function RequestPanel({
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            autoFocus
-            className="cursor-pointer rounded-lg px-2 py-1 text-sm text-muted hover:bg-primary/5 hover:text-primary"
-          >
-            Close
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => detail && onPrint(detail)}
+              disabled={!detail}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted hover:bg-primary/5 hover:text-primary disabled:cursor-default disabled:opacity-40"
+            >
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+                <path fillRule="evenodd" d="M5 2.75C5 1.78 5.78 1 6.75 1h6.5c.97 0 1.75.78 1.75 1.75v3.55l.3.04c1.54.2 2.7 1.51 2.7 3.06v4.85c0 .97-.78 1.75-1.75 1.75H15v1.25c0 .97-.78 1.75-1.75 1.75h-6.5C5.78 19 5 18.22 5 17.25V16H3.75C2.78 16 2 15.22 2 14.25V9.4c0-1.55 1.16-2.86 2.7-3.06l.3-.04V2.75ZM13.5 6.13V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25v3.38a41.3 41.3 0 0 1 7 0Zm-7 6.12v5c0 .14.11.25.25.25h6.5c.14 0 .25-.11.25-.25v-5a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25Z" clipRule="evenodd" />
+              </svg>
+              Print
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              autoFocus
+              className="cursor-pointer rounded-lg px-2 py-1 text-sm text-muted hover:bg-primary/5 hover:text-primary"
+            >
+              Close
+            </button>
+          </div>
         </header>
 
         {detail && (
