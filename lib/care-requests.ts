@@ -1,5 +1,6 @@
 import "server-only";
 import { getAssignment, getAssignments } from "@/lib/assignees";
+import { checklistItems, isChecklistColumn, learnJoins } from "@/lib/checklists";
 import { UNASSIGNED, type RequestAssignmentInfo } from "@/lib/assignee-values";
 import { getRequestStatus, getRequestStatuses, listStatuses } from "@/lib/request-status";
 import { defaultStatusInfo, type RequestStatusInfo } from "@/lib/request-status-values";
@@ -26,7 +27,13 @@ export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & {
 };
 
 export type CareRequestDetail = CareRequestSummary & {
-  answers: { question: string; fullQuestion: string; answer: string }[];
+  answers: {
+    question: string;
+    fullQuestion: string;
+    answer: string;
+    /** The ticked items, when the question was a checkbox question. */
+    items?: string[];
+  }[];
 };
 
 // Summary fields are found by the start of their (English) question, so they
@@ -43,7 +50,14 @@ const SUMMARY_COLUMNS = {
   address: "If you need the package delivered what is your FULL address",
 } as const;
 
-type Sheet = { questions: string[]; fullQuestions: string[]; rows: string[][]; ids: string[] };
+type Sheet = {
+  questions: string[];
+  fullQuestions: string[];
+  rows: string[][];
+  ids: string[];
+  /** Per column: the learned joins if it's a checkbox question, else null. */
+  checklists: (ReadonlySet<string> | null)[];
+};
 
 let cache: { sheet: Sheet; fetchedAt: number } | null = null;
 
@@ -95,6 +109,11 @@ async function getSheet(): Promise<Sheet> {
     fullQuestions: header.map((h) => h.trim()),
     rows,
     ids: requestIds(questions, rows),
+    // Checkbox questions are recognised from all the responses together.
+    checklists: header.map((_, i) => {
+      const column = rows.map((cells) => cells[i] ?? "");
+      return isChecklistColumn(column) ? new Set(learnJoins(column)) : null;
+    }),
   };
   cache = { sheet, fetchedAt: Date.now() };
   return sheet;
@@ -154,6 +173,29 @@ export async function listCareRequests(): Promise<CareRequestSummary[]> {
     .sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
 }
 
+function detail(
+  sheet: Sheet,
+  index: number,
+  statusInfo: RequestStatusInfo,
+  assignmentInfo: RequestAssignmentInfo,
+): CareRequestDetail | null {
+  const cells = sheet.rows[index];
+  if (!cells || isBlank(cells)) return null;
+
+  const answers = cells.flatMap((value, i) => {
+    const answer = value?.trim();
+    if (!answer) return [];
+    const checklist = sheet.checklists[i];
+    return [{
+      question: sheet.questions[i] || `Column ${i + 1}`,
+      fullQuestion: sheet.fullQuestions[i] ?? "",
+      answer,
+      ...(checklist && { items: checklistItems(answer, checklist) }),
+    }];
+  });
+  return { ...summarize(sheet, cells, index + 2, statusInfo, assignmentInfo), answers };
+}
+
 /** One request with every answered question, or null if there's no such request. */
 export async function getCareRequest(id: string): Promise<CareRequestDetail | null> {
   const [sheet, statusList, savedStatus, assignmentInfo] = await Promise.all([
@@ -163,18 +205,25 @@ export async function getCareRequest(id: string): Promise<CareRequestDetail | nu
     getAssignment(id),
   ]);
   const statusInfo = savedStatus ?? defaultStatusInfo(statusList);
-  const index = sheet.ids.indexOf(id);
-  const cells = sheet.rows[index];
-  if (!cells || isBlank(cells)) return null;
+  return detail(sheet, sheet.ids.indexOf(id), statusInfo, assignmentInfo);
+}
 
-  const answers = cells.flatMap((value, i) => {
-    const answer = value?.trim();
-    if (!answer) return [];
-    return [{
-      question: sheet.questions[i] || `Column ${i + 1}`,
-      fullQuestion: sheet.fullQuestions[i] ?? "",
-      answer,
-    }];
+/** Several requests with every answered question, in the order asked; unknown ids are skipped. */
+export async function getCareRequests(ids: string[]): Promise<CareRequestDetail[]> {
+  const [sheet, statusList, statuses, assignments] = await Promise.all([
+    getSheet(),
+    listStatuses(),
+    getRequestStatuses(),
+    getAssignments(),
+  ]);
+  const defaultStatus = defaultStatusInfo(statusList);
+  return ids.flatMap((id) => {
+    const found = detail(
+      sheet,
+      sheet.ids.indexOf(id),
+      statuses.get(id) ?? defaultStatus,
+      assignments.get(id) ?? UNASSIGNED,
+    );
+    return found ? [found] : [];
   });
-  return { ...summarize(sheet, cells, index + 2, statusInfo, assignmentInfo), answers };
 }

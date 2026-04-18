@@ -554,7 +554,12 @@ export function CareRequests() {
       )}
 
       {selectedRequests.length > 0 && (
-        <SelectionBar selected={selectedRequests} onClear={() => setSelectedIds(new Set())} />
+        <SelectionBar
+          selected={selectedRequests}
+          statuses={statuses}
+          assignees={assignees}
+          onClear={() => setSelectedIds(new Set())}
+        />
       )}
     </section>
   );
