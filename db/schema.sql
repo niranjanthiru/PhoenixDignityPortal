@@ -102,3 +102,11 @@ CREATE TABLE IF NOT EXISTS care_request_assignment (
   updated_at  timestamptz NOT NULL DEFAULT now(),
   updated_by  text NOT NULL
 );
+
+-- When each request was last printed (or marked as printed), and by whom. No
+-- row means not printed. Printing selected requests from the app adds rows.
+CREATE TABLE IF NOT EXISTS care_request_printed (
+  request_id text PRIMARY KEY,
+  printed_at timestamptz NOT NULL DEFAULT now(),
+  printed_by text NOT NULL
+);

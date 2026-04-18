@@ -1,6 +1,8 @@
 import "server-only";
 import { getAssignment, getAssignments } from "@/lib/assignees";
 import { checklistItems, isChecklistColumn, learnJoins } from "@/lib/checklists";
+import { getPrinted, getPrintedRequests } from "@/lib/printed";
+import { NOT_PRINTED, type RequestPrintInfo } from "@/lib/printed-values";
 import { UNASSIGNED, type RequestAssignmentInfo } from "@/lib/assignee-values";
 import { getRequestStatus, getRequestStatuses, listStatuses } from "@/lib/request-status";
 import { defaultStatusInfo, type RequestStatusInfo } from "@/lib/request-status-values";
@@ -11,7 +13,7 @@ import { getSheetValues, requireEnv } from "@/lib/sheets";
 // timestamp, so it survives rows being sorted or deleted.
 const CACHE_TTL_MS = 60_000;
 
-export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & {
+export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & RequestPrintInfo & {
   id: string;
   row: number;
   submittedAt: string | null;
@@ -125,6 +127,7 @@ function summarize(
   row: number,
   statusInfo: RequestStatusInfo,
   assignmentInfo: RequestAssignmentInfo,
+  printInfo: RequestPrintInfo,
 ): CareRequestSummary {
   const get = (prefix: string) => {
     const i = sheet.questions.findIndex((q) => q.startsWith(prefix));
@@ -133,6 +136,7 @@ function summarize(
   return {
     ...statusInfo,
     ...assignmentInfo,
+    ...printInfo,
     id: sheet.ids[row - 2],
     row,
     submittedAt: parseTimestamp(get(SUMMARY_COLUMNS.submittedAt)),
@@ -151,11 +155,12 @@ const isBlank = (cells: string[]) => cells.every((c) => !c?.trim());
 
 /** All requests, newest first. */
 export async function listCareRequests(): Promise<CareRequestSummary[]> {
-  const [sheet, statusList, statuses, assignments] = await Promise.all([
+  const [sheet, statusList, statuses, assignments, printed] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatuses(),
     getAssignments(),
+    getPrintedRequests(),
   ]);
   const defaultStatus = defaultStatusInfo(statusList);
   return sheet.rows
@@ -168,6 +173,7 @@ export async function listCareRequests(): Promise<CareRequestSummary[]> {
         row,
         statuses.get(id) ?? defaultStatus,
         assignments.get(id) ?? UNASSIGNED,
+        printed.get(id) ?? NOT_PRINTED,
       ),
     )
     .sort((a, b) => (b.submittedAt ?? "").localeCompare(a.submittedAt ?? ""));
@@ -178,6 +184,7 @@ function detail(
   index: number,
   statusInfo: RequestStatusInfo,
   assignmentInfo: RequestAssignmentInfo,
+  printInfo: RequestPrintInfo,
 ): CareRequestDetail | null {
   const cells = sheet.rows[index];
   if (!cells || isBlank(cells)) return null;
@@ -193,28 +200,30 @@ function detail(
       ...(checklist && { items: checklistItems(answer, checklist) }),
     }];
   });
-  return { ...summarize(sheet, cells, index + 2, statusInfo, assignmentInfo), answers };
+  return { ...summarize(sheet, cells, index + 2, statusInfo, assignmentInfo, printInfo), answers };
 }
 
 /** One request with every answered question, or null if there's no such request. */
 export async function getCareRequest(id: string): Promise<CareRequestDetail | null> {
-  const [sheet, statusList, savedStatus, assignmentInfo] = await Promise.all([
+  const [sheet, statusList, savedStatus, assignmentInfo, printInfo] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatus(id),
     getAssignment(id),
+    getPrinted(id),
   ]);
   const statusInfo = savedStatus ?? defaultStatusInfo(statusList);
-  return detail(sheet, sheet.ids.indexOf(id), statusInfo, assignmentInfo);
+  return detail(sheet, sheet.ids.indexOf(id), statusInfo, assignmentInfo, printInfo);
 }
 
 /** Several requests with every answered question, in the order asked; unknown ids are skipped. */
 export async function getCareRequests(ids: string[]): Promise<CareRequestDetail[]> {
-  const [sheet, statusList, statuses, assignments] = await Promise.all([
+  const [sheet, statusList, statuses, assignments, printed] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatuses(),
     getAssignments(),
+    getPrintedRequests(),
   ]);
   const defaultStatus = defaultStatusInfo(statusList);
   return ids.flatMap((id) => {
@@ -223,7 +232,15 @@ export async function getCareRequests(ids: string[]): Promise<CareRequestDetail[
       sheet.ids.indexOf(id),
       statuses.get(id) ?? defaultStatus,
       assignments.get(id) ?? UNASSIGNED,
+      printed.get(id) ?? NOT_PRINTED,
     );
     return found ? [found] : [];
   });
+}
+
+/** The ids that belong to requests in the sheet, in the order given. */
+export async function existingRequestIds(ids: string[]): Promise<string[]> {
+  const sheet = await getSheet();
+  const known = new Set(sheet.ids.filter((_, i) => !isBlank(sheet.rows[i])));
+  return ids.filter((id) => known.has(id));
 }

@@ -26,12 +26,15 @@ export function SelectionBar({
   selected,
   statuses,
   assignees,
+  onPrinted,
   onClear,
 }: {
   /** The selected requests, in table order. */
   selected: CareRequestSummary[];
   statuses: RequestStatusOption[] | null;
   assignees: Assignee[] | null;
+  /** Called with the ids being printed, to mark them as printed. */
+  onPrinted: (ids: string[]) => void;
   onClear: () => void;
 }) {
   const mappable = selected.filter((r) => isMappableAddress(r.address));
@@ -55,7 +58,11 @@ export function SelectionBar({
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) throw new Error(body?.error ?? "Couldn't load the requests to print.");
-      setPrinting(body.requests);
+      const requests: CareRequestDetail[] = body.requests;
+      setPrinting(requests);
+      // Browsers don't say whether the print dialog was printed or cancelled,
+      // so requests are marked when it opens (and can be unmarked by hand).
+      onPrinted(requests.map((r) => r.id));
     } catch (e) {
       setPrinting(null);
       setPrintError(e instanceof Error ? e.message : "Couldn't load the requests to print.");

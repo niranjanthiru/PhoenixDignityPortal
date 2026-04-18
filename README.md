@@ -133,7 +133,9 @@ Roles are compared in lowercase.
 | `GET /api/me` | The caller's email and role |
 | `GET /api/requests` | Summary of every care package request with its status and delivery assignment, newest first |
 | `GET /api/requests/:id` | Status and every answered question for one request (`id` comes from the list) |
-| `PATCH /api/requests/:id` | Sets the status (`{ "statusId": 5 }`) and/or delivery assignment (`{ "assigneeId": 3 }`, or `null` to unassign), returning who changed it and when |
+| `PATCH /api/requests/:id` | Sets the status (`{ "statusId": 5 }`), delivery assignment (`{ "assigneeId": 3 }`, or `null` to unassign) and/or printed state (`{ "printed": true }`), returning who changed it and when |
+| `POST /api/requests/details` | Every answered question for several requests (`{ "ids": [...] }`), in order; used for printing |
+| `POST /api/requests/printed` | Marks requests as printed now (`{ "ids": [...] }`); the app calls it when printing a selection |
 | `POST /api/route-map` | Map image for `{ "ids": [...] }` (request ids in route order): a Google static map plus each stop's pin position, for the browser to draw numbered pins and the address list on. Needs `GOOGLE_MAPS_API_KEY` |
 | `GET /api/statuses` | The status list, in order; `isDefault` marks the status shown for requests nobody has set |
 | `PUT /api/statuses` | Replaces the status list (`{ "statuses": [{ "id"?, "name", "color", "isDefault" }] }`, exactly one default); requests on removed statuses go back to the default |

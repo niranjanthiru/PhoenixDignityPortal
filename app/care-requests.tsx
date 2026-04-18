@@ -7,6 +7,7 @@ import { AddressMap, isMappableAddress } from "@/components/address-map";
 import { AssigneeSelect } from "@/components/assignee-select";
 import { FilterMenu, type FilterOption } from "@/components/filter-menu";
 import { OptionListEditor } from "@/components/option-list-editor";
+import { PrintedSelect } from "@/components/printed-select";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusSelect } from "@/components/status-select";
 import type { Assignee } from "@/lib/assignee-values";
@@ -21,6 +22,7 @@ import {
   english,
   firstPackageValue,
   firstSortDir,
+  printedValue,
   receiveMethods,
   viewRequests,
   type Filters,
@@ -95,7 +97,7 @@ async function putList<T>(url: string, key: string, list: OptionDraft[]): Promis
 type Selected = { id: string; detail: CareRequestDetail | null; error: boolean };
 
 /** The fields a request's PATCH can change. */
-type RequestChange = { statusId: number } | { assigneeId: number | null };
+type RequestChange = { statusId: number } | { assigneeId: number | null } | { printed: boolean };
 
 // Everything a save can change, so a failed save can put it all back.
 const SAVED_FIELDS = [
@@ -105,6 +107,8 @@ const SAVED_FIELDS = [
   "assigneeId",
   "assignmentUpdatedAt",
   "assignmentUpdatedBy",
+  "printedAt",
+  "printedBy",
 ] as const;
 
 export function CareRequests() {
@@ -119,6 +123,7 @@ export function CareRequests() {
   const [selected, setSelected] = useState<Selected | null>(null);
   const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
   const [saveError, setSaveError] = useState<{ id: string; name: string } | null>(null);
+  const [printMarkError, setPrintMarkError] = useState(false);
   const [assignees, setAssignees] = useState<Assignee[] | null>(null);
   const [statuses, setStatuses] = useState<RequestStatusOption[] | null>(null);
   const [editingList, setEditingList] = useState<"statuses" | "assignees" | null>(null);
@@ -166,7 +171,12 @@ export function CareRequests() {
 
     setSaveError(null);
     setSavingIds((ids) => new Set(ids).add(id));
-    apply(change);
+    // Shown straight away; "printed" becomes a timestamp the server confirms.
+    apply(
+      "printed" in change
+        ? { printedAt: change.printed ? new Date().toISOString() : null, printedBy: null }
+        : change,
+    );
     try {
       const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
         method: "PATCH",
@@ -207,6 +217,40 @@ export function CareRequests() {
         ? { ...r, statusId: defaultId, statusUpdatedAt: null, statusUpdatedBy: null }
         : r,
     );
+  }
+
+  // Marks printed requests (shown straight away, put back if saving fails).
+  async function markPrinted(ids: string[]) {
+    const printing = new Set(ids);
+    const before = new Map(
+      (requests ?? []).filter((r) => printing.has(r.id)).map((r) => [r.id, [r.printedAt, r.printedBy]]),
+    );
+    const now = new Date().toISOString();
+    setPrintMarkError(false);
+    updateAll((r) => (printing.has(r.id) ? { ...r, printedAt: now, printedBy: null } : r));
+    try {
+      const res = await apiFetch("/api/requests/printed", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids }),
+      });
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      const saved = new Map(
+        ((await res.json()).printed as { id: string; printedAt: string; printedBy: string }[]).map(
+          (p) => [p.id, p],
+        ),
+      );
+      updateAll((r) => {
+        const p = saved.get(r.id);
+        return p ? { ...r, printedAt: p.printedAt, printedBy: p.printedBy } : r;
+      });
+    } catch {
+      updateAll((r) => {
+        const b = before.get(r.id);
+        return b ? { ...r, printedAt: b[0], printedBy: b[1] } : r;
+      });
+      setPrintMarkError(true);
+    }
   }
 
   async function saveAssignees(list: OptionDraft[]) {
@@ -258,6 +302,7 @@ export function CareRequests() {
     const assigneeCount = count((r) => [r.assigneeId === null ? "" : String(r.assigneeId)]);
     const methodCount = count(receiveMethods);
     const firstCount = count((r) => [firstPackageValue(r)]);
+    const printedCount = count((r) => [printedValue(r)]);
     const plain = (value: string, label: string, n: number): FilterOption => ({
       value,
       label,
@@ -294,6 +339,15 @@ export function CareRequests() {
       firstPackage: ["Yes", "No", ""]
         .filter((v) => firstCount.has(v))
         .map((v) => plain(v, v || "Not answered", firstCount.get(v)!)),
+      printed: [
+        { value: "yes", label: "Printed", style: CHIP_COLORS.green, count: printedCount.get("yes") ?? 0 },
+        {
+          value: "no",
+          label: "Not printed",
+          className: "border border-dashed border-foreground/25 text-muted",
+          count: printedCount.get("no") ?? 0,
+        },
+      ],
     };
   }, [requests, statuses, assignees]);
 
@@ -366,6 +420,7 @@ export function CareRequests() {
         <FilterMenu label="Delivery" options={filterOptions.assignee} selected={filters.assignee} onChange={setFilter("assignee")} />
         <FilterMenu label="Receive by" options={filterOptions.receiveBy} selected={filters.receiveBy} onChange={setFilter("receiveBy")} />
         <FilterMenu label="First package" options={filterOptions.firstPackage} selected={filters.firstPackage} onChange={setFilter("firstPackage")} />
+        <FilterMenu label="Printed" options={filterOptions.printed} selected={filters.printed} onChange={setFilter("printed")} />
         {/* Column headers sort on wider screens; phones hide most columns. */}
         <label className="flex items-center gap-2 text-sm sm:hidden">
           <span className="text-muted">Sort</span>
@@ -403,6 +458,13 @@ export function CareRequests() {
       {error && (
         <p role="alert" className="mt-6 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-700">
           {error}
+        </p>
+      )}
+
+      {printMarkError && (
+        <p role="alert" className="mt-6 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-700">
+          Couldn&apos;t record that those requests were printed. Mark them as printed from each
+          request&apos;s details, or print them again.
         </p>
       )}
 
@@ -478,6 +540,18 @@ export function CareRequests() {
                   <td className="hidden whitespace-nowrap px-3 py-3 text-muted sm:table-cell">{formatDate(r.submittedAt)}</td>
                   <td className="px-3 py-3">
                     <span className="font-medium">{r.name || "—"}</span>
+                    {r.printedAt && (
+                      <span
+                        title={`Printed ${formatDate(r.printedAt, true)}${r.printedBy ? ` by ${r.printedBy}` : ""}`}
+                        style={CHIP_COLORS.green}
+                        className="ml-2 inline-flex items-center gap-1 rounded px-1.5 py-px align-middle text-[11px] font-medium"
+                      >
+                        <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-3 w-3">
+                          <path fillRule="evenodd" d="M5 2.75C5 1.78 5.78 1 6.75 1h6.5c.97 0 1.75.78 1.75 1.75v3.55l.3.04c1.54.2 2.7 1.51 2.7 3.06v4.85c0 .97-.78 1.75-1.75 1.75H15v1.25c0 .97-.78 1.75-1.75 1.75h-6.5C5.78 19 5 18.22 5 17.25V16H3.75C2.78 16 2 15.22 2 14.25V9.4c0-1.55 1.16-2.86 2.7-3.06l.3-.04V2.75ZM13.5 6.13V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25v3.38a41.3 41.3 0 0 1 7 0Zm-7 6.12v5c0 .14.11.25.25.25h6.5c.14 0 .25-.11.25-.25v-5a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25Z" clipRule="evenodd" />
+                        </svg>
+                        Printed
+                      </span>
+                    )}
                     {/* The Submitted column is hidden on phones. */}
                     <span className="block text-xs text-muted sm:hidden">{formatDate(r.submittedAt)}</span>
                   </td>
@@ -558,6 +632,7 @@ export function CareRequests() {
           selected={selectedRequests}
           statuses={statuses}
           assignees={assignees}
+          onPrinted={markPrinted}
           onClear={() => setSelectedIds(new Set())}
         />
       )}
@@ -738,6 +813,22 @@ function RequestPanel({
               {detail.assignmentUpdatedAt && (
                 <p className="mt-2 text-xs text-muted">
                   Updated {formatDate(detail.assignmentUpdatedAt, true)} by {detail.assignmentUpdatedBy}
+                </p>
+              )}
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-muted">Printed</p>
+              <PrintedSelect
+                printed={detail.printedAt !== null}
+                saving={saving}
+                onChange={(printed) => onChange({ printed })}
+                label="Printed"
+                className="w-full"
+              />
+              {detail.printedAt && (
+                <p className="mt-2 text-xs text-muted">
+                  Printed {formatDate(detail.printedAt, true)}
+                  {detail.printedBy && <> by {detail.printedBy}</>}
                 </p>
               )}
             </div>

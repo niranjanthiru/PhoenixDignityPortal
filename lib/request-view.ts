@@ -29,12 +29,22 @@ export type Filters = {
   receiveBy: string[];
   /** "Yes", "No", or "" for not answered. */
   firstPackage: string[];
+  /** "yes" or "no". */
+  printed: string[];
 };
 
-export const NO_FILTERS: Filters = { status: [], assignee: [], receiveBy: [], firstPackage: [] };
+export const NO_FILTERS: Filters = {
+  status: [],
+  assignee: [],
+  receiveBy: [],
+  firstPackage: [],
+  printed: [],
+};
 
 export const activeFilterCount = (f: Filters) =>
-  f.status.length + f.assignee.length + f.receiveBy.length + f.firstPackage.length;
+  f.status.length + f.assignee.length + f.receiveBy.length + f.firstPackage.length + f.printed.length;
+
+export const printedValue = (r: CareRequestSummary) => (r.printedAt === null ? "no" : "yes");
 
 export type SortKey = "submitted" | "name" | "status" | "assignee" | "receiveBy" | "household";
 export type Sort = { key: SortKey; dir: "asc" | "desc" };
@@ -62,6 +72,7 @@ function matches(r: CareRequestSummary, f: Filters, q: string) {
   }
   if (f.receiveBy.length && !receiveMethods(r).some((m) => f.receiveBy.includes(m))) return false;
   if (f.firstPackage.length && !f.firstPackage.includes(firstPackageValue(r))) return false;
+  if (f.printed.length && !f.printed.includes(printedValue(r))) return false;
   return (
     !q ||
     [r.name, r.phone, r.language, r.delivery, r.housing, r.address].some((field) =>
