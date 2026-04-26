@@ -5,6 +5,7 @@ import { apiFetch } from "@/lib/api-client";
 import type { CareRequestDetail, CareRequestSummary } from "@/lib/care-requests";
 import { AddressMap, isMappableAddress } from "@/components/address-map";
 import { AssigneeSelect } from "@/components/assignee-select";
+import { DateRangeMenu } from "@/components/date-range-menu";
 import { FilterMenu, type FilterOption } from "@/components/filter-menu";
 import { OptionListEditor } from "@/components/option-list-editor";
 import { PrintRequests } from "@/components/print-requests";
@@ -15,6 +16,8 @@ import type { Assignee } from "@/lib/assignee-values";
 import type { OptionDraft } from "@/lib/option-list";
 import type { RequestStatusOption } from "@/lib/request-status-values";
 import { CHIP_COLORS } from "@/lib/chip-colors";
+import { mapsSearchUrl } from "@/lib/maps";
+import { ALL_DATES, defaultDateRange, isAllDates, rangePhrase } from "@/lib/date-range";
 import {
   DEFAULT_SORT,
   NO_FILTERS,
@@ -116,7 +119,7 @@ export function CareRequests() {
   const [requests, setRequests] = useState<CareRequestSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [filters, setFilters] = useState<Filters>(() => ({ ...NO_FILTERS, dates: defaultDateRange() }));
   const [sort, setSort] = useState<Sort>(DEFAULT_SORT);
   // Selected request ids. Kept while filtering, so a selection can be built up
   // across several searches.
@@ -425,10 +428,11 @@ export function CareRequests() {
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search name, phone, language…"
+          placeholder="Search name, address, phone…"
           aria-label="Search requests"
           className="w-full rounded-lg border border-foreground/15 bg-transparent px-3 py-2 text-sm outline-none focus:border-primary sm:w-72"
         />
+        <DateRangeMenu value={filters.dates} onChange={(dates) => setFilters((f) => ({ ...f, dates }))} />
         <FilterMenu label="Status" options={filterOptions.status} selected={filters.status} onChange={setFilter("status")} />
         <FilterMenu label="Delivery" options={filterOptions.assignee} selected={filters.assignee} onChange={setFilter("assignee")} />
         <FilterMenu label="Receive by" options={filterOptions.receiveBy} selected={filters.receiveBy} onChange={setFilter("receiveBy")} />
@@ -503,6 +507,7 @@ export function CareRequests() {
                 </th>
                 <SortHeader sortKey="submitted" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
                 <SortHeader sortKey="name" sort={sort} onSort={sortBy} />
+                <th className="hidden px-3 py-3 font-medium md:table-cell">Address</th>
                 <SortHeader sortKey="status" sort={sort} onSort={sortBy} />
                 <SortHeader sortKey="assignee" sort={sort} onSort={sortBy} className="hidden sm:table-cell" />
                 <SortHeader sortKey="receiveBy" sort={sort} onSort={sortBy} className="hidden md:table-cell" />
@@ -516,16 +521,34 @@ export function CareRequests() {
               {!requests &&
                 Array.from({ length: 6 }, (_, i) => (
                   <tr key={i}>
-                    <td colSpan={10} className="px-4 py-3">
+                    <td colSpan={11} className="px-4 py-3">
                       <div className="h-4 animate-pulse rounded bg-foreground/10" />
                     </td>
                   </tr>
                 ))}
               {requests && filtered.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-10 text-center text-muted">
-                    No requests match {query.trim() ? `“${query.trim()}”` : "these filters"}
-                    {query.trim() && activeFilterCount(filters) > 0 ? " with these filters" : ""}.
+                  <td colSpan={11} className="px-4 py-10 text-center text-muted">
+                    {query.trim() === "" && activeFilterCount(filters) === 1 && !isAllDates(filters.dates) ? (
+                      <>No requests were submitted {rangePhrase(filters.dates)}.</>
+                    ) : (
+                      <>
+                        No requests match {query.trim() ? `“${query.trim()}”` : "these filters"}
+                        {query.trim() && activeFilterCount(filters) > 0 ? " with these filters" : ""}.
+                      </>
+                    )}
+                    {!isAllDates(filters.dates) && (
+                      <>
+                        {" "}
+                        <button
+                          type="button"
+                          onClick={() => setFilters((f) => ({ ...f, dates: ALL_DATES }))}
+                          className="cursor-pointer font-medium text-primary underline-offset-2 hover:underline"
+                        >
+                          Show all dates
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               )}
@@ -567,6 +590,17 @@ export function CareRequests() {
                     )}
                     {/* The Submitted column is hidden on phones. */}
                     <span className="block text-xs text-muted sm:hidden">{formatDate(r.submittedAt)}</span>
+                    {/* The Address column is hidden on narrow screens. */}
+                    {r.address && (
+                      <AddressLink address={r.address} className="line-clamp-2 max-w-[9.5rem] text-xs md:hidden" />
+                    )}
+                  </td>
+                  <td className="hidden px-3 py-3 md:table-cell">
+                    {r.address ? (
+                      <AddressLink address={r.address} className="line-clamp-2 max-w-[16rem]" />
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className="px-3 py-3">
                     <StatusSelect
@@ -697,6 +731,35 @@ function sortDirectionLabel({ key, dir }: Sort) {
   if (key === "household") return dir === "asc" ? "smallest first" : "largest first";
   if (key === "status" || key === "assignee") return dir === "asc" ? "list order" : "reverse list order";
   return dir === "asc" ? "A–Z" : "Z–A";
+}
+
+/**
+ * A request's address in the table, linking to Google Maps in a new tab. The
+ * row opens the details panel on click and Enter, so the link keeps both to
+ * itself. Addresses too vague to map stay plain text.
+ */
+function AddressLink({ address, className = "" }: { address: string; className?: string }) {
+  if (!isMappableAddress(address)) {
+    return (
+      <span className={`break-words text-muted ${className}`} title={address}>
+        {address}
+      </span>
+    );
+  }
+  return (
+    <a
+      href={mapsSearchUrl(address)}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`${address} — open in Google Maps`}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      className={`break-words text-muted underline decoration-foreground/25 underline-offset-2 hover:text-primary hover:decoration-primary focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-primary ${className}`}
+    >
+      {address}
+      <span className="sr-only"> (opens Google Maps in a new tab)</span>
+    </a>
+  );
 }
 
 function SortHeader({

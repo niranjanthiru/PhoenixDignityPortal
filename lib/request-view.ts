@@ -2,6 +2,7 @@
 // the browser, so this can't import anything server-only.
 import type { Assignee } from "@/lib/assignee-values";
 import type { CareRequestSummary } from "@/lib/care-requests";
+import { ALL_DATES, inDateRange, isAllDates, type DateRange } from "@/lib/date-range";
 import type { RequestStatusOption } from "@/lib/request-status-values";
 
 /** "Delivery / Entrega, Pickup / Recolección" -> "Delivery, Pickup" */
@@ -31,6 +32,8 @@ export type Filters = {
   firstPackage: string[];
   /** "yes" or "no". */
   printed: string[];
+  /** Day submitted. */
+  dates: DateRange;
 };
 
 export const NO_FILTERS: Filters = {
@@ -39,10 +42,12 @@ export const NO_FILTERS: Filters = {
   receiveBy: [],
   firstPackage: [],
   printed: [],
+  dates: ALL_DATES,
 };
 
 export const activeFilterCount = (f: Filters) =>
-  f.status.length + f.assignee.length + f.receiveBy.length + f.firstPackage.length + f.printed.length;
+  f.status.length + f.assignee.length + f.receiveBy.length + f.firstPackage.length + f.printed.length +
+  (isAllDates(f.dates) ? 0 : 1);
 
 export const printedValue = (r: CareRequestSummary) => (r.printedAt === null ? "no" : "yes");
 
@@ -73,6 +78,7 @@ function matches(r: CareRequestSummary, f: Filters, q: string) {
   if (f.receiveBy.length && !receiveMethods(r).some((m) => f.receiveBy.includes(m))) return false;
   if (f.firstPackage.length && !f.firstPackage.includes(firstPackageValue(r))) return false;
   if (f.printed.length && !f.printed.includes(printedValue(r))) return false;
+  if (!inDateRange(r.submittedAt, f.dates)) return false;
   return (
     !q ||
     [r.name, r.phone, r.language, r.delivery, r.housing, r.address].some((field) =>
