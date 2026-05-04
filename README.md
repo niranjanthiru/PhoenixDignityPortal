@@ -70,6 +70,10 @@ default, shown for requests nobody has set (initially `NEED TO TEXT YET`);
 removing a status puts its requests back on the default. Removing someone from
 the delivery list unassigns their requests.
 
+Notes on a request (in its details) are stored there too. Anyone signed in can
+add one; only the author can edit it, and the author or an admin can delete it.
+The list shows how many notes each request has.
+
 1. Copy the Neon connection string into `DATABASE_URL`. Vercel's Neon integration
    sets it on deployments, and `vercel env pull .env.local` fetches it locally.
 2. Run `npm run db:migrate` to create the tables (safe to run repeatedly). The
@@ -137,6 +141,10 @@ Roles are compared in lowercase.
 | `POST /api/requests/details` | Every answered question for several requests (`{ "ids": [...] }`), in order; used for printing |
 | `POST /api/requests/printed` | Marks requests as printed now (`{ "ids": [...] }`); the app calls it when printing a selection |
 | `POST /api/route-map` | Map image for `{ "ids": [...] }` (request ids in route order): a Google static map plus each stop's pin position, for the browser to draw numbered pins and the address list on. Needs `GOOGLE_MAPS_API_KEY` |
+| `GET /api/requests/:id/notes` | The request's notes, oldest first; each says whether the caller wrote it (`mine`) and can delete it (`canDelete`) |
+| `POST /api/requests/:id/notes` | Adds a note (`{ "body": "..." }`, up to 5,000 characters) as the caller |
+| `PATCH /api/requests/:id/notes/:noteId` | Edits a note's text (`{ "body": "..." }`); only its author can |
+| `DELETE /api/requests/:id/notes/:noteId` | Deletes a note; its author or an admin can |
 | `GET /api/statuses` | The status list, in order; `isDefault` marks the status shown for requests nobody has set |
 | `PUT /api/statuses` | Replaces the status list (`{ "statuses": [{ "id"?, "name", "color", "isDefault" }] }`, exactly one default); requests on removed statuses go back to the default |
 | `GET /api/assignees` | The delivery list, in order |

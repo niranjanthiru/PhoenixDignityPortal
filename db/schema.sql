@@ -110,3 +110,17 @@ CREATE TABLE IF NOT EXISTS care_request_printed (
   printed_at timestamptz NOT NULL DEFAULT now(),
   printed_by text NOT NULL
 );
+
+-- Notes people leave on a request, oldest first. Only the author can edit or
+-- delete a note (admins can delete any). request_id is the request's id from
+-- the sheet, so notes survive rows being sorted.
+CREATE TABLE IF NOT EXISTS care_request_notes (
+  id         serial PRIMARY KEY,
+  request_id text NOT NULL,
+  body       text NOT NULL CHECK (length(body) BETWEEN 1 AND 5000),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  created_by text NOT NULL,
+  updated_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS care_request_notes_request_idx ON care_request_notes (request_id, created_at);

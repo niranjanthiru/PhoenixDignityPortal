@@ -10,6 +10,7 @@ import { FilterMenu, type FilterOption } from "@/components/filter-menu";
 import { OptionListEditor } from "@/components/option-list-editor";
 import { PrintRequests } from "@/components/print-requests";
 import { PrintedSelect } from "@/components/printed-select";
+import { RequestNotes } from "@/components/request-notes";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusSelect } from "@/components/status-select";
 import type { Assignee } from "@/lib/assignee-values";
@@ -588,6 +589,18 @@ export function CareRequests() {
                         Printed
                       </span>
                     )}
+                    {r.noteCount > 0 && (
+                      <span
+                        title={`${r.noteCount} ${r.noteCount === 1 ? "note" : "notes"}`}
+                        className="ml-2 inline-flex items-center gap-0.5 align-middle text-xs text-muted tabular-nums"
+                      >
+                        <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-3.5 w-3.5">
+                          <path fillRule="evenodd" d="M10 2c-2.24 0-4.44.18-6.6.53A2.75 2.75 0 0 0 1 5.26v5.48a2.75 2.75 0 0 0 2.4 2.73c.53.07 1.07.13 1.6.19v3.59a.75.75 0 0 0 1.28.53l3.59-3.59c.03-.03.07-.05.12-.05 1.7-.05 3.37-.2 5.01-.42A2.75 2.75 0 0 0 19 10.74V5.26a2.75 2.75 0 0 0-2.4-2.73A41.6 41.6 0 0 0 10 2Z" clipRule="evenodd" />
+                        </svg>
+                        {r.noteCount}
+                        <span className="sr-only"> {r.noteCount === 1 ? "note" : "notes"}</span>
+                      </span>
+                    )}
                     {/* The Submitted column is hidden on phones. */}
                     <span className="block text-xs text-muted sm:hidden">{formatDate(r.submittedAt)}</span>
                     {/* The Address column is hidden on narrow screens. */}
@@ -647,6 +660,10 @@ export function CareRequests() {
           onChange={(change) => updateRequest(selected.id, change)}
           onEditList={setEditingList}
           onPrint={(request) => printRequests([request])}
+          onNoteCountChange={(noteCount) => {
+            const id = selected.id;
+            setRequests((list) => list?.map((r) => (r.id === id ? { ...r, noteCount } : r)) ?? list);
+          }}
         />
       )}
 
@@ -818,6 +835,7 @@ function RequestPanel({
   onChange,
   onEditList,
   onPrint,
+  onNoteCountChange,
 }: {
   detail: CareRequestDetail | null;
   error: boolean;
@@ -829,6 +847,7 @@ function RequestPanel({
   onChange: (change: RequestChange) => void;
   onEditList: (list: "statuses" | "assignees") => void;
   onPrint: (request: CareRequestDetail) => void;
+  onNoteCountChange: (count: number) => void;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -948,6 +967,7 @@ function RequestPanel({
               ))}
             </div>
           )}
+          {detail && <RequestNotes key={detail.id} requestId={detail.id} onCountChange={onNoteCountChange} />}
           {detail && isMappableAddress(detail.address) && (
             <section aria-labelledby="address-heading" className="mb-2 border-b border-foreground/10 pb-4">
               <h4 id="address-heading" className="text-xs font-medium text-muted">
