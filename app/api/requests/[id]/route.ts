@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 import { authenticate } from "@/lib/api-auth";
-import { assigneeExists, setAssignment } from "@/lib/assignees";
+import { assigneeExists, listAssignees, setAssignment } from "@/lib/assignees";
+import { recordActivity } from "@/lib/audit";
 import { getCareRequest } from "@/lib/care-requests";
 import { setPrinted } from "@/lib/printed";
-import { setRequestStatus, statusExists } from "@/lib/request-status";
+import { listStatuses, setRequestStatus, statusExists } from "@/lib/request-status";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -63,6 +64,41 @@ export async function PATCH(request: Request, { params }: Context) {
     hasAssignee ? setAssignment(careRequest.id, assigneeId as number | null, caller.email) : null,
     hasPrinted ? setPrinted(careRequest.id, body.printed, caller.email) : null,
   ]);
+
+  // careRequest holds the values from before the change. Setting something to
+  // what it already was isn't recorded.
+  const statusChanged = hasStatus && statusId !== careRequest.statusId;
+  const assigneeChanged = hasAssignee && assigneeId !== careRequest.assigneeId;
+  const printedChanged = hasPrinted && body.printed !== (careRequest.printedAt !== null);
+  const [statuses, assignees] = await Promise.all([
+    statusChanged ? listStatuses() : [],
+    assigneeChanged ? listAssignees() : [],
+  ]);
+  const statusName = (id: unknown) => statuses.find((s) => s.id === id)?.name ?? null;
+  const assigneeName = (id: unknown) => assignees.find((a) => a.id === id)?.name ?? null;
+  const base = { actor: caller.email, requestId: careRequest.id };
+  const requestName = careRequest.name;
+  await recordActivity(
+    ...(statusChanged
+      ? [{
+          ...base,
+          action: "status_changed" as const,
+          details: { requestName, from: statusName(careRequest.statusId), to: statusName(statusId) ?? "" },
+        }]
+      : []),
+    ...(assigneeChanged
+      ? [{
+          ...base,
+          action: "assignment_changed" as const,
+          details: { requestName, from: assigneeName(careRequest.assigneeId), to: assigneeName(assigneeId) },
+        }]
+      : []),
+    ...(printedChanged
+      ? [body.printed
+          ? { ...base, action: "printed" as const, details: { requestName, via: "manual" as const } }
+          : { ...base, action: "unprinted" as const, details: { requestName } }]
+      : []),
+  );
   return NextResponse.json(
     { id: careRequest.id, ...statusInfo, ...assignmentInfo, ...printInfo },
     { headers: { "Cache-Control": "no-store" } },

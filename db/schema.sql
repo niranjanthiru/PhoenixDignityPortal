@@ -124,3 +124,30 @@ CREATE TABLE IF NOT EXISTS care_request_notes (
 );
 
 CREATE INDEX IF NOT EXISTS care_request_notes_request_idx ON care_request_notes (request_id, created_at);
+
+-- Audit trail: one row per thing someone did (signed in, changed a status,
+-- added a note, edited a list, ...). Append-only: the trigger below rejects
+-- updates and deletes. `details` holds what changed (e.g. from/to names), as
+-- they were at the time, so entries stay readable after lists are renamed.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id         bigserial PRIMARY KEY,
+  at         timestamptz NOT NULL DEFAULT now(),
+  actor      text NOT NULL,
+  action     text NOT NULL,
+  request_id text,
+  details    jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS audit_log_at_idx ON audit_log (at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS audit_log_request_idx ON audit_log (request_id, at DESC) WHERE request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS audit_log_actor_idx ON audit_log (actor, at DESC);
+
+CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
