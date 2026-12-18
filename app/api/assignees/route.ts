@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticate } from "@/lib/api-auth";
+import { diffList, recordActivity } from "@/lib/audit";
 import { listAssignees, replaceAssignees } from "@/lib/assignees";
 import { parseOptionList } from "@/lib/option-list";
 
@@ -22,5 +23,8 @@ export async function PUT(request: Request) {
   if (typeof list === "string") {
     return NextResponse.json({ error: list }, { status: 400 });
   }
-  return NextResponse.json({ assignees: await replaceAssignees(list) }, { headers: noStore });
+  const before = await listAssignees();
+  const assignees = await replaceAssignees(list);
+  await recordActivity({ actor: caller.email, action: "delivery_list_changed", details: diffList(before, list, assignees) });
+  return NextResponse.json({ assignees }, { headers: noStore });
 }

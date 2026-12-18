@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { authenticate } from "@/lib/api-auth";
-import { existingRequestIds } from "@/lib/care-requests";
+import { recordActivity } from "@/lib/audit";
+import { getRequestNames } from "@/lib/care-requests";
 import { markPrinted } from "@/lib/printed";
 
 const MAX_REQUESTS = 200;
@@ -23,8 +24,17 @@ export async function POST(request: Request) {
     );
   }
 
-  const known = await existingRequestIds(ids as string[]);
+  const names = await getRequestNames(ids as string[]);
+  const known = (ids as string[]).filter((id) => names.has(id));
   const printed = known.length ? await markPrinted(known, caller.email) : [];
+  await recordActivity(
+    ...printed.map(({ id }) => ({
+      actor: caller.email,
+      action: "printed" as const,
+      requestId: id,
+      details: { requestName: names.get(id) ?? "", via: "print" as const },
+    })),
+  );
   return NextResponse.json(
     { printed: printed.map(({ id, info }) => ({ id, ...info })) },
     { headers: { "Cache-Control": "no-store" } },

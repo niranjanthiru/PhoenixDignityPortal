@@ -48,10 +48,13 @@ async function errorMessage(res: Response, fallback: string) {
 export function RequestNotes({
   requestId,
   onCountChange,
+  onEdited,
 }: {
   requestId: string;
   /** Called with the new number of notes after one is added or deleted. */
   onCountChange: (count: number) => void;
+  /** Called after a note's text is edited. */
+  onEdited?: () => void;
 }) {
   const [notes, setNotes] = useState<RequestNote[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -102,7 +105,10 @@ export function RequestNotes({
     }
   }
 
-  const replace = (note: RequestNote) => setNotes((list) => list?.map((n) => (n.id === note.id ? note : n)) ?? list);
+  function replace(note: RequestNote) {
+    setNotes((list) => list?.map((n) => (n.id === note.id ? note : n)) ?? list);
+    onEdited?.();
+  }
 
   function remove(id: number) {
     if (!notes) return;

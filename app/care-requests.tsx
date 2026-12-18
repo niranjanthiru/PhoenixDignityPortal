@@ -10,6 +10,7 @@ import { FilterMenu, type FilterOption } from "@/components/filter-menu";
 import { OptionListEditor } from "@/components/option-list-editor";
 import { PrintRequests } from "@/components/print-requests";
 import { PrintedSelect } from "@/components/printed-select";
+import { RequestHistory } from "@/components/request-history";
 import { RequestNotes } from "@/components/request-notes";
 import { SelectionBar } from "@/components/selection-bar";
 import { StatusSelect } from "@/components/status-select";
@@ -849,6 +850,9 @@ function RequestPanel({
   onPrint: (request: CareRequestDetail) => void;
   onNoteCountChange: (count: number) => void;
 }) {
+  // Bumped when notes change, so an open History section reloads.
+  const [noteChanges, setNoteChanges] = useState(0);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -967,7 +971,17 @@ function RequestPanel({
               ))}
             </div>
           )}
-          {detail && <RequestNotes key={detail.id} requestId={detail.id} onCountChange={onNoteCountChange} />}
+          {detail && (
+            <RequestNotes
+              key={`notes-${detail.id}`}
+              requestId={detail.id}
+              onCountChange={(count) => {
+                setNoteChanges((n) => n + 1);
+                onNoteCountChange(count);
+              }}
+              onEdited={() => setNoteChanges((n) => n + 1)}
+            />
+          )}
           {detail && isMappableAddress(detail.address) && (
             <section aria-labelledby="address-heading" className="mb-2 border-b border-foreground/10 pb-4">
               <h4 id="address-heading" className="text-xs font-medium text-muted">
@@ -988,6 +1002,13 @@ function RequestPanel({
                 </div>
               ))}
             </dl>
+          )}
+          {detail && (
+            <RequestHistory
+              key={`history-${detail.id}`}
+              requestId={detail.id}
+              refreshKey={`${detail.statusId}|${detail.assigneeId}|${detail.printedAt}|${noteChanges}`}
+            />
           )}
         </div>
       </aside>

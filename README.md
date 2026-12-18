@@ -87,6 +87,20 @@ suffix (`2026-10-22T07:51:50~2`) based on their order in the sheet, and a row wi
 no usable timestamp falls back to `row-<number>`; those two cases do depend on
 row order.
 
+### Activity log (audit trail)
+
+Everything people do is recorded in the `audit_log` table: sign-ins (including
+refused ones and why), sign-outs, status and delivery changes, printing and
+marking as printed, notes added, edited or deleted (with the text), and edits to
+either dropdown list. Each entry keeps the names as they were at the time, so it
+stays readable after a list item is renamed. The table is append-only: a
+database trigger rejects any update or delete.
+
+Admins see the whole log on the **Activity** page (filter by person, kind of
+activity, date or request). Everyone can open a request's **History** at the
+bottom of its details. Entries are written after the change is saved; if writing
+one fails, the error is logged on the server and the change still goes through.
+
 ### 5. Maps (optional)
 
 Select requests with the row checkboxes to get Google Maps route links (up to
@@ -145,6 +159,8 @@ Roles are compared in lowercase.
 | `POST /api/requests/:id/notes` | Adds a note (`{ "body": "..." }`, up to 5,000 characters) as the caller |
 | `PATCH /api/requests/:id/notes/:noteId` | Edits a note's text (`{ "body": "..." }`); only its author can |
 | `DELETE /api/requests/:id/notes/:noteId` | Deletes a note; its author or an admin can |
+| `GET /api/activity` | The audit trail, newest first (admins only). Optional `actor`, `action` (repeatable), `requestId`, `since`/`until` (ISO timestamps, `until` exclusive), `before` (an entry id, for the next page) and `limit` (default 50, at most 200); also returns everyone in the log as `actors` |
+| `GET /api/requests/:id/activity` | One request's latest 100 audit entries, newest first |
 | `GET /api/statuses` | The status list, in order; `isDefault` marks the status shown for requests nobody has set |
 | `PUT /api/statuses` | Replaces the status list (`{ "statuses": [{ "id"?, "name", "color", "isDefault" }] }`, exactly one default); requests on removed statuses go back to the default |
 | `GET /api/assignees` | The delivery list, in order |
