@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import { getUserRole } from "@/lib/allowlist";
+import { recordActivity } from "@/lib/audit";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [
@@ -12,15 +13,34 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     signIn: "/login",
     error: "/login",
   },
+  events: {
+    async signIn({ user }) {
+      if (!user.email) return;
+      await recordActivity({
+        actor: user.email,
+        action: "sign_in",
+        details: { role: (await getUserRole(user.email).catch(() => null)) ?? "unknown" },
+      });
+    },
+    async signOut(message) {
+      const email = "token" in message ? message.token?.email : null;
+      if (email) await recordActivity({ actor: email, action: "sign_out", details: {} });
+    },
+  },
   callbacks: {
     async signIn({ profile }) {
-      if (!profile?.email || !profile.email_verified) return false;
+      if (!profile?.email) return false;
+      const refuse = async (reason: "not_on_list" | "unverified" | "sheet_error") => {
+        await recordActivity({ actor: profile.email!, action: "sign_in_denied", details: { reason } });
+        return false;
+      };
+      if (!profile.email_verified) return refuse("unverified");
       try {
-        return (await getUserRole(profile.email)) !== null;
+        return (await getUserRole(profile.email)) !== null || refuse("not_on_list");
       } catch (error) {
         // Fail closed: nobody gets in if the sheet can't be read.
         console.error("Allowlist check failed during sign-in", error);
-        return false;
+        return refuse("sheet_error");
       }
     },
     async jwt({ token, account }) {

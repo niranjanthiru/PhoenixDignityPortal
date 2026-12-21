@@ -65,29 +65,34 @@ export async function editNote(
   noteId: number,
   body: string,
   caller: NoteCaller,
-): Promise<RequestNote | null | "forbidden"> {
+): Promise<{ note: RequestNote; previousBody: string } | null | "forbidden"> {
   const [row] = await getSql()`
-    UPDATE care_request_notes SET body = ${body}, updated_at = now()
-    WHERE id = ${noteId} AND request_id = ${requestId} AND created_by = ${caller.email}
-    RETURNING id, body, created_at, created_by, updated_at
+    WITH old AS (
+      SELECT id, body FROM care_request_notes
+      WHERE id = ${noteId} AND request_id = ${requestId} AND created_by = ${caller.email}
+      FOR UPDATE
+    )
+    UPDATE care_request_notes n SET body = ${body}, updated_at = now()
+    FROM old WHERE n.id = old.id
+    RETURNING n.id, n.body, n.created_at, n.created_by, n.updated_at, old.body AS previous_body
   `;
-  if (row) return toNote(row, caller);
+  if (row) return { note: toNote(row, caller), previousBody: row.previous_body as string };
   return (await noteExists(requestId, noteId)) ? "forbidden" : null;
 }
 
-/** Deletes a note the caller wrote (or any note, for admins). Same returns as editNote. */
+/** Deletes a note the caller wrote (or any note, for admins), returning what it said. Same null/"forbidden" as editNote. */
 export async function deleteNote(
   requestId: string,
   noteId: number,
   caller: NoteCaller,
-): Promise<true | null | "forbidden"> {
+): Promise<{ body: string; author: string } | null | "forbidden"> {
   const [row] = await getSql()`
     DELETE FROM care_request_notes
     WHERE id = ${noteId} AND request_id = ${requestId}
       AND (created_by = ${caller.email} OR ${isAdmin(caller)})
-    RETURNING id
+    RETURNING body, created_by
   `;
-  if (row) return true;
+  if (row) return { body: row.body as string, author: row.created_by as string };
   return (await noteExists(requestId, noteId)) ? "forbidden" : null;
 }
 

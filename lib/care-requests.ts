@@ -255,3 +255,19 @@ export async function existingRequestIds(ids: string[]): Promise<string[]> {
   const known = new Set(sheet.ids.filter((_, i) => !isBlank(sheet.rows[i])));
   return ids.filter((id) => known.has(id));
 }
+
+/**
+ * The names of the requests that exist, by id (for the audit trail); unknown
+ * ids are left out. Reads only the cached sheet.
+ */
+export async function getRequestNames(ids: string[]): Promise<Map<string, string>> {
+  const sheet = await getSheet();
+  const nameColumn = sheet.questions.findIndex((q) => q.startsWith(SUMMARY_COLUMNS.name));
+  const names = new Map<string, string>();
+  for (const id of ids) {
+    const i = sheet.ids.indexOf(id);
+    if (i === -1 || isBlank(sheet.rows[i])) continue;
+    names.set(id, nameColumn === -1 ? "" : (sheet.rows[i][nameColumn] ?? "").trim());
+  }
+  return names;
+}
