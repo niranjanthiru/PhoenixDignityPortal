@@ -15,6 +15,9 @@ async function fetchToken(): Promise<string> {
   const res = await fetch("/api/token", { method: "POST" });
   if (!res.ok) {
     clearToken();
+    // The session has ended: a full page load (rather than a client-side route
+    // change) resets all client state, and this module has no router anyway.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     if (res.status === 401) window.location.assign("/login");
     throw new Error(`Couldn't get an access token (${res.status})`);
   }

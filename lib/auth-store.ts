@@ -24,7 +24,14 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: "pdp-auth",
-      storage: createJSONStorage(() => localStorage),
+      // Only the browser has storage. On the server (where this module is also
+      // evaluated) zustand catches the error and keeps the state in memory;
+      // not touching the global there avoids Node 26's warning about its
+      // built-in localStorage being unavailable.
+      storage: createJSONStorage(() => {
+        if (typeof window === "undefined") throw new Error("No localStorage on the server");
+        return window.localStorage;
+      }),
       partialize: ({ token, expiresAt }) => ({ token, expiresAt }),
     },
   ),

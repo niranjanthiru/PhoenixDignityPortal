@@ -4,7 +4,7 @@ A [Next.js](https://nextjs.org) 16 app (App Router, TypeScript, Tailwind CSS v4)
 
 ## Getting started
 
-Node.js is managed with [Volta](https://volta.sh) and pinned to 24.15.0 in
+Node.js is managed with [Volta](https://volta.sh) and pinned to 26.15.1 in
 `package.json`.
 
 ```bash
