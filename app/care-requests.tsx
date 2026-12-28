@@ -12,7 +12,7 @@ import { PrintRequests } from "@/components/print-requests";
 import { PrintedSelect } from "@/components/printed-select";
 import { RequestHistory } from "@/components/request-history";
 import { RequestNotes } from "@/components/request-notes";
-import { SelectionBar } from "@/components/selection-bar";
+import { ARCHIVE_ICON, SelectionBar } from "@/components/selection-bar";
 import { StatusSelect } from "@/components/status-select";
 import type { Assignee } from "@/lib/assignee-values";
 import type { OptionDraft } from "@/lib/option-list";
@@ -103,7 +103,11 @@ async function putList<T>(url: string, key: string, list: OptionDraft[]): Promis
 type Selected = { id: string; detail: CareRequestDetail | null; error: boolean };
 
 /** The fields a request's PATCH can change. */
-type RequestChange = { statusId: number } | { assigneeId: number | null } | { printed: boolean };
+type RequestChange =
+  | { statusId: number }
+  | { assigneeId: number | null }
+  | { printed: boolean }
+  | { archived: boolean };
 
 // Everything a save can change, so a failed save can put it all back.
 const SAVED_FIELDS = [
@@ -115,7 +119,15 @@ const SAVED_FIELDS = [
   "assignmentUpdatedBy",
   "printedAt",
   "printedBy",
+  "archivedAt",
+  "archivedBy",
 ] as const;
+
+/** The main list, or the requests someone archived. */
+type View = "active" | "archived";
+
+/** What the last archive/unarchive did, for its Undo. */
+type ArchiveNotice = { ids: string[]; archived: boolean };
 
 export function CareRequests() {
   const [requests, setRequests] = useState<CareRequestSummary[] | null>(null);
@@ -130,6 +142,9 @@ export function CareRequests() {
   const [savingIds, setSavingIds] = useState<ReadonlySet<string>>(new Set());
   const [saveError, setSaveError] = useState<{ id: string; name: string } | null>(null);
   const [printMarkError, setPrintMarkError] = useState(false);
+  const [view, setView] = useState<View>("active");
+  const [archiveNotice, setArchiveNotice] = useState<ArchiveNotice | null>(null);
+  const [archiveError, setArchiveError] = useState(false);
   // The requests being printed, from the selection bar or a request's details.
   const [printJob, setPrintJob] = useState<CareRequestDetail[] | null>(null);
   // Stable, so the print view doesn't reopen the print dialog on re-renders.
@@ -185,7 +200,9 @@ export function CareRequests() {
     apply(
       "printed" in change
         ? { printedAt: change.printed ? new Date().toISOString() : null, printedBy: null }
-        : change,
+        : "archived" in change
+          ? { archivedAt: change.archived ? new Date().toISOString() : null, archivedBy: null }
+          : change,
     );
     try {
       const res = await apiFetch(`/api/requests/${encodeURIComponent(id)}`, {
@@ -271,6 +288,57 @@ export function CareRequests() {
     }
   }
 
+  // Archives requests (or puts them back), shown straight away and put back if
+  // saving fails. They leave the current view, so they're also deselected.
+  async function setArchived(ids: string[], archived: boolean) {
+    if (ids.length === 0) return;
+    const changing = new Set(ids);
+    const before = new Map(
+      (requests ?? []).filter((r) => changing.has(r.id)).map((r) => [r.id, [r.archivedAt, r.archivedBy]]),
+    );
+    const now = new Date().toISOString();
+    setArchiveError(false);
+    setArchiveNotice({ ids, archived });
+    setSelectedIds((selected) => new Set([...selected].filter((id) => !changing.has(id))));
+    updateAll((r) =>
+      changing.has(r.id)
+        ? { ...r, archivedAt: archived ? (r.archivedAt ?? now) : null, archivedBy: archived ? r.archivedBy : null }
+        : r,
+    );
+    try {
+      const res = await apiFetch("/api/requests/archived", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids, archived }),
+      });
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      const saved = new Map(
+        ((await res.json()).requests as { id: string; archivedAt: string | null; archivedBy: string | null }[]).map(
+          (a) => [a.id, a],
+        ),
+      );
+      updateAll((r) => {
+        const a = saved.get(r.id);
+        return a ? { ...r, archivedAt: a.archivedAt, archivedBy: a.archivedBy } : r;
+      });
+    } catch {
+      updateAll((r) => {
+        const b = before.get(r.id);
+        return b ? { ...r, archivedAt: b[0], archivedBy: b[1] } : r;
+      });
+      setArchiveNotice(null);
+      setArchiveError(true);
+    }
+  }
+
+  function switchView(next: View) {
+    if (next === view) return;
+    setView(next);
+    // A selection only makes sense within one view.
+    setSelectedIds(new Set());
+    setArchiveNotice(null);
+  }
+
   async function saveAssignees(list: OptionDraft[]) {
     const saved = await putList<Assignee>("/api/assignees", "assignees", list);
     setAssignees(saved);
@@ -302,16 +370,23 @@ export function CareRequests() {
     setSelected(null);
   }, []);
 
+  // The requests in the current view (active or archived), before filtering.
+  const inView = useMemo(
+    () => (requests ?? []).filter((r) => (r.archivedAt !== null) === (view === "archived")),
+    [requests, view],
+  );
+  const archivedCount = useMemo(() => (requests ?? []).filter((r) => r.archivedAt !== null).length, [requests]);
+
   const filtered = useMemo(
-    () => viewRequests(requests ?? [], { query, filters, sort, statuses, assignees }),
-    [requests, query, filters, sort, statuses, assignees],
+    () => viewRequests(inView, { query, filters, sort, statuses, assignees }),
+    [inView, query, filters, sort, statuses, assignees],
   );
 
   // Filter menu options, with how many requests have each value.
   const filterOptions = useMemo(() => {
     const count = (key: (r: CareRequestSummary) => string[]) => {
       const counts = new Map<string, number>();
-      for (const r of requests ?? []) {
+      for (const r of inView) {
         for (const v of key(r)) counts.set(v, (counts.get(v) ?? 0) + 1);
       }
       return counts;
@@ -367,7 +442,7 @@ export function CareRequests() {
         },
       ],
     };
-  }, [requests, statuses, assignees]);
+  }, [inView, statuses, assignees]);
 
   const setFilter = (key: keyof Filters) => (values: string[]) =>
     setFilters((f) => ({ ...f, [key]: values }));
@@ -420,9 +495,29 @@ export function CareRequests() {
         <h2 className="text-2xl font-semibold tracking-tight text-black">Care package requests</h2>
         <p className="mt-1 text-sm text-muted" aria-live="polite">
           {requests
-            ? `${narrowed ? `${filtered.length} of ${requests.length}` : requests.length} requests · sorted by ${SORT_LABELS[sort.key].toLowerCase()}, ${sortDirectionLabel(sort)}`
+            ? `${narrowed ? `${filtered.length} of ${inView.length}` : inView.length} ${view === "archived" ? "archived " : ""}${!narrowed && inView.length === 1 ? "request" : "requests"} · sorted by ${SORT_LABELS[sort.key].toLowerCase()}, ${sortDirectionLabel(sort)}`
             : "Loading…"}
         </p>
+      </div>
+
+      <div role="tablist" aria-label="Which requests" className="mt-5 inline-flex rounded-lg bg-foreground/5 p-1 text-sm">
+        {(["active", "archived"] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={view === v}
+            onClick={() => switchView(v)}
+            className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 font-medium ${view === v ? "bg-background text-foreground shadow-sm" : "text-muted hover:text-foreground"}`}
+          >
+            {v === "active" ? "Active" : "Archived"}
+            {requests && (
+              <span className="rounded-full bg-foreground/10 px-1.5 text-xs tabular-nums">
+                {v === "active" ? requests.length - archivedCount : archivedCount}
+              </span>
+            )}
+          </button>
+        ))}
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -487,6 +582,37 @@ export function CareRequests() {
         </p>
       )}
 
+      {archiveNotice && (
+        <p role="status" className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-foreground/5 px-4 py-3 text-sm">
+          <span>
+            {archiveNotice.archived ? "Archived" : "Moved back to the main list:"} {archiveNotice.ids.length}{" "}
+            {archiveNotice.ids.length === 1 ? "request" : "requests"}
+            {archiveNotice.archived && <span className="text-muted"> · find them under Archived</span>}.
+          </span>
+          <button
+            type="button"
+            onClick={() => setArchived(archiveNotice.ids, !archiveNotice.archived).then(() => setArchiveNotice(null))}
+            className="cursor-pointer font-medium text-primary hover:underline"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={() => setArchiveNotice(null)}
+            aria-label="Dismiss"
+            className="ml-auto cursor-pointer rounded px-1.5 text-muted hover:bg-foreground/10 hover:text-foreground"
+          >
+            ×
+          </button>
+        </p>
+      )}
+
+      {archiveError && (
+        <p role="alert" className="mt-6 rounded-lg bg-red-500/10 px-4 py-3 text-sm text-red-700">
+          Couldn&apos;t save that change to the archive, so nothing was moved. Try again.
+        </p>
+      )}
+
       {saveError && (
         <SaveErrorMessage name={saveError.name} className="mt-6 rounded-lg bg-red-500/10 px-4 py-3" />
       )}
@@ -531,7 +657,13 @@ export function CareRequests() {
               {requests && filtered.length === 0 && (
                 <tr>
                   <td colSpan={11} className="px-4 py-10 text-center text-muted">
-                    {query.trim() === "" && activeFilterCount(filters) === 1 && !isAllDates(filters.dates) ? (
+                    {inView.length === 0 ? (
+                      view === "archived" ? (
+                        <>Nothing is archived. Select requests and choose Archive to move them here.</>
+                      ) : (
+                        <>Every request is archived.</>
+                      )
+                    ) : query.trim() === "" && activeFilterCount(filters) === 1 && !isAllDates(filters.dates) ? (
                       <>No requests were submitted {rangePhrase(filters.dates)}.</>
                     ) : (
                       <>
@@ -539,7 +671,7 @@ export function CareRequests() {
                         {query.trim() && activeFilterCount(filters) > 0 ? " with these filters" : ""}.
                       </>
                     )}
-                    {!isAllDates(filters.dates) && (
+                    {inView.length > 0 && !isAllDates(filters.dates) && (
                       <>
                         {" "}
                         <button
@@ -661,6 +793,7 @@ export function CareRequests() {
           onChange={(change) => updateRequest(selected.id, change)}
           onEditList={setEditingList}
           onPrint={(request) => printRequests([request])}
+          onArchive={(archived) => setArchived([selected.id], archived)}
           onNoteCountChange={(noteCount) => {
             const id = selected.id;
             setRequests((list) => list?.map((r) => (r.id === id ? { ...r, noteCount } : r)) ?? list);
@@ -706,6 +839,8 @@ export function CareRequests() {
         <SelectionBar
           selected={selectedRequests}
           onPrint={printRequests}
+          archived={view === "archived"}
+          onArchive={(ids) => setArchived(ids, view !== "archived")}
           onClear={() => setSelectedIds(new Set())}
         />
       )}
@@ -836,6 +971,7 @@ function RequestPanel({
   onChange,
   onEditList,
   onPrint,
+  onArchive,
   onNoteCountChange,
 }: {
   detail: CareRequestDetail | null;
@@ -848,6 +984,8 @@ function RequestPanel({
   onChange: (change: RequestChange) => void;
   onEditList: (list: "statuses" | "assignees") => void;
   onPrint: (request: CareRequestDetail) => void;
+  /** Archives the request, or unarchives it if `archived` is false. */
+  onArchive: (archived: boolean) => void;
   onNoteCountChange: (count: number) => void;
 }) {
   // Bumped when notes change, so an open History section reloads.
@@ -893,6 +1031,15 @@ function RequestPanel({
             </button>
             <button
               type="button"
+              onClick={() => detail && onArchive(detail.archivedAt === null)}
+              disabled={!detail}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-muted hover:bg-primary/5 hover:text-primary disabled:cursor-default disabled:opacity-40"
+            >
+              {ARCHIVE_ICON}
+              {detail?.archivedAt ? "Unarchive" : "Archive"}
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               autoFocus
               className="cursor-pointer rounded-lg px-2 py-1 text-sm text-muted hover:bg-primary/5 hover:text-primary"
@@ -901,6 +1048,16 @@ function RequestPanel({
             </button>
           </div>
         </header>
+
+        {detail?.archivedAt && (
+          <p role="status" className="flex items-center gap-2 border-b border-foreground/10 bg-foreground/5 px-6 py-2.5 text-sm">
+            {ARCHIVE_ICON}
+            <span>
+              Archived {formatDate(detail.archivedAt, true)}
+              {detail.archivedBy && <> by {detail.archivedBy}</>}. It&apos;s hidden from the main list.
+            </span>
+          </p>
+        )}
 
         {detail && (
           <div className="grid gap-4 border-b border-foreground/10 px-6 py-4 sm:grid-cols-2">
@@ -1007,7 +1164,7 @@ function RequestPanel({
             <RequestHistory
               key={`history-${detail.id}`}
               requestId={detail.id}
-              refreshKey={`${detail.statusId}|${detail.assigneeId}|${detail.printedAt}|${noteChanges}`}
+              refreshKey={`${detail.statusId}|${detail.assigneeId}|${detail.printedAt}|${detail.archivedAt}|${noteChanges}`}
             />
           )}
         </div>

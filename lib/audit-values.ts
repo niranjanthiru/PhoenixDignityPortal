@@ -20,6 +20,8 @@ export type AuditDetails = {
   assignment_changed: { requestName: string; from: string | null; to: string | null };
   printed: { requestName: string; via: "print" | "manual" };
   unprinted: { requestName: string };
+  archived: { requestName: string };
+  unarchived: { requestName: string };
   note_added: { requestName: string; noteId: number; body: string };
   note_edited: { requestName: string; noteId: number; from: string; to: string };
   note_deleted: { requestName: string; noteId: number; body: string; author: string };
@@ -46,6 +48,7 @@ export const ACTION_GROUPS: { key: string; label: string; actions: AuditAction[]
   { key: "status", label: "Status changes", actions: ["status_changed"] },
   { key: "delivery", label: "Delivery assignments", actions: ["assignment_changed"] },
   { key: "printing", label: "Printing", actions: ["printed", "unprinted"] },
+  { key: "archive", label: "Archiving", actions: ["archived", "unarchived"] },
   { key: "notes", label: "Notes", actions: ["note_added", "note_edited", "note_deleted"] },
   { key: "lists", label: "List edits", actions: ["status_list_changed", "delivery_list_changed"] },
 ];
@@ -106,6 +109,10 @@ export function describeEntry(entry: AuditEntry, { withRequest = true } = {}): s
     }
     case "unprinted":
       return `marked${withRequest ? ` ${entry.details.requestName || "a request with no name"}` : " it"} as not printed`;
+    case "archived":
+      return `archived${withRequest ? ` ${entry.details.requestName || "a request with no name"}` : " it"}`;
+    case "unarchived":
+      return `moved${withRequest ? ` ${entry.details.requestName || "a request with no name"}` : " it"} back to the main list`;
     case "note_added":
       return `added a note${on(entry.details.requestName)}`;
     case "note_edited":

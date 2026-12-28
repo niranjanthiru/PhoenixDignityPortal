@@ -74,6 +74,12 @@ Notes on a request (in its details) are stored there too. Anyone signed in can
 add one; only the author can edit it, and the author or an admin can delete it.
 The list shows how many notes each request has.
 
+Requests that don't need handling (duplicates, spam, ones that no longer apply)
+can be archived: select them and choose **Archive** in the selection bar, or use
+**Archive** in a request's details. They move from the **Active** list to
+**Archived**, and can be unarchived the same way. Nothing is deleted, and new
+form responses always start out active.
+
 1. Copy the Neon connection string into `DATABASE_URL`. Vercel's Neon integration
    sets it on deployments, and `vercel env pull .env.local` fetches it locally.
 2. Run `npm run db:migrate` to create the tables (safe to run repeatedly). The
@@ -91,7 +97,8 @@ row order.
 
 Everything people do is recorded in the `audit_log` table: sign-ins (including
 refused ones and why), sign-outs, status and delivery changes, printing and
-marking as printed, notes added, edited or deleted (with the text), and edits to
+marking as printed, archiving and unarchiving, notes added, edited or deleted
+(with the text), and edits to
 either dropdown list. Each entry keeps the names as they were at the time, so it
 stays readable after a list item is renamed. The table is append-only: a
 database trigger rejects any update or delete.
@@ -151,9 +158,10 @@ Roles are compared in lowercase.
 | `GET /api/me` | The caller's email and role |
 | `GET /api/requests` | Summary of every care package request with its status and delivery assignment, newest first |
 | `GET /api/requests/:id` | Status and every answered question for one request (`id` comes from the list) |
-| `PATCH /api/requests/:id` | Sets the status (`{ "statusId": 5 }`), delivery assignment (`{ "assigneeId": 3 }`, or `null` to unassign) and/or printed state (`{ "printed": true }`), returning who changed it and when |
+| `PATCH /api/requests/:id` | Sets the status (`{ "statusId": 5 }`), delivery assignment (`{ "assigneeId": 3 }`, or `null` to unassign), printed state (`{ "printed": true }`) and/or archived state (`{ "archived": true }`), returning who changed it and when |
 | `POST /api/requests/details` | Every answered question for several requests (`{ "ids": [...] }`), in order; used for printing |
 | `POST /api/requests/printed` | Marks requests as printed now (`{ "ids": [...] }`); the app calls it when printing a selection |
+| `POST /api/requests/archived` | Archives requests (`{ "ids": [...], "archived": true }`) or puts them back on the main list (`"archived": false`); archiving one that's already archived keeps its original time |
 | `POST /api/route-map` | Map image for `{ "ids": [...] }` (request ids in route order): a Google static map plus each stop's pin position, for the browser to draw numbered pins and the address list on. Needs `GOOGLE_MAPS_API_KEY` |
 | `GET /api/requests/:id/notes` | The request's notes, oldest first; each says whether the caller wrote it (`mine`) and can delete it (`canDelete`) |
 | `POST /api/requests/:id/notes` | Adds a note (`{ "body": "..." }`, up to 5,000 characters) as the caller |

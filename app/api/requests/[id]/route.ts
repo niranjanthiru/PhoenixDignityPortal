@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticate } from "@/lib/api-auth";
+import { setArchived } from "@/lib/archived";
 import { assigneeExists, listAssignees, setAssignment } from "@/lib/assignees";
 import { recordActivity } from "@/lib/audit";
 import { getCareRequest } from "@/lib/care-requests";
@@ -22,7 +23,8 @@ export async function GET(request: Request, { params }: Context) {
 const badRequest = (error: string) => NextResponse.json({ error }, { status: 400 });
 
 // Body: any of { statusId } (a request_statuses id), { assigneeId } (a
-// delivery_assignees id, or null to unassign) and { printed } (true or false).
+// delivery_assignees id, or null to unassign), { printed } and { archived }
+// (true or false).
 export async function PATCH(request: Request, { params }: Context) {
   const caller = await authenticate(request);
   if (caller instanceof Response) return caller;
@@ -31,10 +33,12 @@ export async function PATCH(request: Request, { params }: Context) {
   const hasStatus = body !== null && typeof body === "object" && "statusId" in body;
   const hasAssignee = body !== null && typeof body === "object" && "assigneeId" in body;
   const hasPrinted = body !== null && typeof body === "object" && "printed" in body;
-  if (!hasStatus && !hasAssignee && !hasPrinted) {
-    return badRequest("Send a statusId, an assigneeId or printed");
+  const hasArchived = body !== null && typeof body === "object" && "archived" in body;
+  if (!hasStatus && !hasAssignee && !hasPrinted && !hasArchived) {
+    return badRequest("Send a statusId, an assigneeId, printed or archived");
   }
   if (hasPrinted && typeof body.printed !== "boolean") return badRequest("printed must be true or false");
+  if (hasArchived && typeof body.archived !== "boolean") return badRequest("archived must be true or false");
   const statusId: unknown = body?.statusId;
   if (hasStatus) {
     if (!(Number.isInteger(statusId) && (statusId as number) > 0)) {
@@ -59,10 +63,11 @@ export async function PATCH(request: Request, { params }: Context) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const [statusInfo, assignmentInfo, printInfo] = await Promise.all([
+  const [statusInfo, assignmentInfo, printInfo, archived] = await Promise.all([
     hasStatus ? setRequestStatus(careRequest.id, statusId as number, caller.email) : null,
     hasAssignee ? setAssignment(careRequest.id, assigneeId as number | null, caller.email) : null,
     hasPrinted ? setPrinted(careRequest.id, body.printed, caller.email) : null,
+    hasArchived ? setArchived([careRequest.id], body.archived, caller.email) : null,
   ]);
 
   // careRequest holds the values from before the change. Setting something to
@@ -70,6 +75,7 @@ export async function PATCH(request: Request, { params }: Context) {
   const statusChanged = hasStatus && statusId !== careRequest.statusId;
   const assigneeChanged = hasAssignee && assigneeId !== careRequest.assigneeId;
   const printedChanged = hasPrinted && body.printed !== (careRequest.printedAt !== null);
+  const archivedChanged = hasArchived && body.archived !== (careRequest.archivedAt !== null);
   const [statuses, assignees] = await Promise.all([
     statusChanged ? listStatuses() : [],
     assigneeChanged ? listAssignees() : [],
@@ -98,9 +104,12 @@ export async function PATCH(request: Request, { params }: Context) {
           ? { ...base, action: "printed" as const, details: { requestName, via: "manual" as const } }
           : { ...base, action: "unprinted" as const, details: { requestName } }]
       : []),
+    ...(archivedChanged
+      ? [{ ...base, action: body.archived ? ("archived" as const) : ("unarchived" as const), details: { requestName } }]
+      : []),
   );
   return NextResponse.json(
-    { id: careRequest.id, ...statusInfo, ...assignmentInfo, ...printInfo },
+    { id: careRequest.id, ...statusInfo, ...assignmentInfo, ...printInfo, ...archived?.[0]?.info },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

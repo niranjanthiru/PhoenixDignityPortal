@@ -13,6 +13,13 @@ const EXTERNAL = (
   </svg>
 );
 
+export const ARCHIVE_ICON = (
+  <svg aria-hidden="true" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+    <path d="M2 3a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H2Z" />
+    <path fillRule="evenodd" d="M2 7.5h16l-.81 7.71A2 2 0 0 1 15.2 17H4.8a2 2 0 0 1-1.99-1.79L2 7.5ZM7 11a1 1 0 0 1 1-1h4a1 1 0 1 1 0 2H8a1 1 0 0 1-1-1Z" clipRule="evenodd" />
+  </svg>
+);
+
 /**
  * Floating bar for the selected requests: opens their addresses as a Google
  * Maps route, in the order they appear in the table. Each route link holds at
@@ -22,12 +29,18 @@ const EXTERNAL = (
 export function SelectionBar({
   selected,
   onPrint,
+  archived,
+  onArchive,
   onClear,
 }: {
   /** The selected requests, in table order. */
   selected: CareRequestSummary[];
   /** Prints these requests (and marks them as printed). */
   onPrint: (requests: CareRequestDetail[]) => void;
+  /** Whether these are archived requests (so the button unarchives them). */
+  archived: boolean;
+  /** Archives these requests, or unarchives them when `archived`. */
+  onArchive: (ids: string[]) => void;
   onClear: () => void;
 }) {
   const mappable = selected.filter((r) => isMappableAddress(r.address));
@@ -130,6 +143,15 @@ export function SelectionBar({
           <path fillRule="evenodd" d="M5 2.75C5 1.78 5.78 1 6.75 1h6.5c.97 0 1.75.78 1.75 1.75v3.55l.3.04c1.54.2 2.7 1.51 2.7 3.06v4.85c0 .97-.78 1.75-1.75 1.75H15v1.25c0 .97-.78 1.75-1.75 1.75h-6.5C5.78 19 5 18.22 5 17.25V16H3.75C2.78 16 2 15.22 2 14.25V9.4c0-1.55 1.16-2.86 2.7-3.06l.3-.04V2.75ZM13.5 6.13V2.75a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25v3.38a41.3 41.3 0 0 1 7 0Zm-7 6.12v5c0 .14.11.25.25.25h6.5c.14 0 .25-.11.25-.25v-5a.25.25 0 0 0-.25-.25h-6.5a.25.25 0 0 0-.25.25Z" clipRule="evenodd" />
         </svg>
         {preparing ? "Preparing…" : "Print"}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onArchive(selected.map((r) => r.id))}
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-background px-3 py-1.5 font-medium text-foreground hover:opacity-90"
+      >
+        {ARCHIVE_ICON}
+        {archived ? "Unarchive" : "Archive"}
       </button>
 
       {printError && (

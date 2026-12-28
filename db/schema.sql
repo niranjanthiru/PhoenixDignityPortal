@@ -151,3 +151,11 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
 CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
   FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
+
+-- Archived requests: hidden from the main list (they show under "Archived"),
+-- e.g. duplicates, spam or requests that no longer apply. No row means active.
+CREATE TABLE IF NOT EXISTS care_request_archived (
+  request_id  text PRIMARY KEY,
+  archived_at timestamptz NOT NULL DEFAULT now(),
+  archived_by text NOT NULL
+);
