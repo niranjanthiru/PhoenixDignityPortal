@@ -1,6 +1,8 @@
 import "server-only";
 import { getAssignment, getAssignments } from "@/lib/assignees";
 import { checklistItems, isChecklistColumn, learnJoins } from "@/lib/checklists";
+import { getArchived, getArchivedRequests } from "@/lib/archived";
+import { NOT_ARCHIVED, type RequestArchiveInfo } from "@/lib/archived-values";
 import { getNoteCount, getNoteCounts } from "@/lib/notes";
 import { getPrinted, getPrintedRequests } from "@/lib/printed";
 import { NOT_PRINTED, type RequestPrintInfo } from "@/lib/printed-values";
@@ -14,7 +16,7 @@ import { getSheetValues, requireEnv } from "@/lib/sheets";
 // timestamp, so it survives rows being sorted or deleted.
 const CACHE_TTL_MS = 60_000;
 
-export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & RequestPrintInfo & {
+export type CareRequestSummary = RequestStatusInfo & RequestAssignmentInfo & RequestPrintInfo & RequestArchiveInfo & {
   id: string;
   row: number;
   submittedAt: string | null;
@@ -130,7 +132,7 @@ function summarize(
   row: number,
   statusInfo: RequestStatusInfo,
   assignmentInfo: RequestAssignmentInfo,
-  printInfo: RequestPrintInfo,
+  printInfo: RequestPrintInfo & RequestArchiveInfo,
   noteCount: number,
 ): CareRequestSummary {
   const get = (prefix: string) => {
@@ -160,13 +162,14 @@ const isBlank = (cells: string[]) => cells.every((c) => !c?.trim());
 
 /** All requests, newest first. */
 export async function listCareRequests(): Promise<CareRequestSummary[]> {
-  const [sheet, statusList, statuses, assignments, printed, noteCounts] = await Promise.all([
+  const [sheet, statusList, statuses, assignments, printed, noteCounts, archived] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatuses(),
     getAssignments(),
     getPrintedRequests(),
     getNoteCounts(),
+    getArchivedRequests(),
   ]);
   const defaultStatus = defaultStatusInfo(statusList);
   return sheet.rows
@@ -179,7 +182,7 @@ export async function listCareRequests(): Promise<CareRequestSummary[]> {
         row,
         statuses.get(id) ?? defaultStatus,
         assignments.get(id) ?? UNASSIGNED,
-        printed.get(id) ?? NOT_PRINTED,
+        { ...(printed.get(id) ?? NOT_PRINTED), ...(archived.get(id) ?? NOT_ARCHIVED) },
         noteCounts.get(id) ?? 0,
       ),
     )
@@ -191,7 +194,7 @@ function detail(
   index: number,
   statusInfo: RequestStatusInfo,
   assignmentInfo: RequestAssignmentInfo,
-  printInfo: RequestPrintInfo,
+  printInfo: RequestPrintInfo & RequestArchiveInfo,
   noteCount: number,
 ): CareRequestDetail | null {
   const cells = sheet.rows[index];
@@ -213,27 +216,29 @@ function detail(
 
 /** One request with every answered question, or null if there's no such request. */
 export async function getCareRequest(id: string): Promise<CareRequestDetail | null> {
-  const [sheet, statusList, savedStatus, assignmentInfo, printInfo, noteCount] = await Promise.all([
+  const [sheet, statusList, savedStatus, assignmentInfo, printInfo, noteCount, archiveInfo] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatus(id),
     getAssignment(id),
     getPrinted(id),
     getNoteCount(id),
+    getArchived(id),
   ]);
   const statusInfo = savedStatus ?? defaultStatusInfo(statusList);
-  return detail(sheet, sheet.ids.indexOf(id), statusInfo, assignmentInfo, printInfo, noteCount);
+  return detail(sheet, sheet.ids.indexOf(id), statusInfo, assignmentInfo, { ...printInfo, ...archiveInfo }, noteCount);
 }
 
 /** Several requests with every answered question, in the order asked; unknown ids are skipped. */
 export async function getCareRequests(ids: string[]): Promise<CareRequestDetail[]> {
-  const [sheet, statusList, statuses, assignments, printed, noteCounts] = await Promise.all([
+  const [sheet, statusList, statuses, assignments, printed, noteCounts, archived] = await Promise.all([
     getSheet(),
     listStatuses(),
     getRequestStatuses(),
     getAssignments(),
     getPrintedRequests(),
     getNoteCounts(),
+    getArchivedRequests(),
   ]);
   const defaultStatus = defaultStatusInfo(statusList);
   return ids.flatMap((id) => {
@@ -242,7 +247,7 @@ export async function getCareRequests(ids: string[]): Promise<CareRequestDetail[
       sheet.ids.indexOf(id),
       statuses.get(id) ?? defaultStatus,
       assignments.get(id) ?? UNASSIGNED,
-      printed.get(id) ?? NOT_PRINTED,
+      { ...(printed.get(id) ?? NOT_PRINTED), ...(archived.get(id) ?? NOT_ARCHIVED) },
       noteCounts.get(id) ?? 0,
     );
     return found ? [found] : [];

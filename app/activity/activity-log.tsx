@@ -42,6 +42,7 @@ const GROUP_DOT: Record<string, string> = {
   status: "bg-amber-400",
   delivery: "bg-sky-500",
   printing: "bg-emerald-500",
+  archive: "bg-stone-500",
   notes: "bg-violet-500",
   lists: "bg-pink-500",
 };
